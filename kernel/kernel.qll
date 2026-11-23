@@ -74,7 +74,30 @@ namespace kernel {
     support::halt(error::NO_LOG);
   }
 
+  // Print a number in hex ("0x...") to the console.
+  function print_hex(n: byte): void {
+    var buf: byte[12];
+    std::console::print("0x");
+    std::console::print(std::str::utoa(n, buf, 16));
+  }
+
+  // Log a message followed by a number in hex.
+  function log_n(message: byte[], n: byte): void {
+    if (!verbose) {
+      return;
+    }
+    if (!peripherals::debug_output) {
+      log(message);
+      return;
+    }
+    std::console::print(message);
+    print_hex(n);
+    std::console::print("\n");
+  }
+
   function panic(message: byte[]): .abort void {
+    // Always report panics, even when not verbose.
+    verbose = true;
     log(message);
     support::halt(error::PANIC);
   }
@@ -88,82 +111,6 @@ namespace kernel {
     syscall::init();
     scheduler::init();
   }
-}
-
-// Check if a process with the given PID exists.
-function process_exists(pid: byte): bool {
-  var procs = kernel::process::processes;
-  for (var i: byte = 0; i < len procs; i = i + 1) {
-    if (procs[i]->id == pid) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// Wait for a process to exit.
-function wait_for_process(pid: byte): void {
-  kernel::support::enable_interrupts();
-  while (process_exists(pid)) {
-    kernel::support::wait_for_interrupt();
-  }
-  kernel::support::disable_interrupts();
-}
-
-// Load an executable from QFS and create a process.
-function load_executable(path: byte[], parent_id: byte, args: byte[], args_len: byte): byte {
-  kernel::log("load: opening file");
-  var slot = kernel::fs::qfs::file_open(path, kernel::fs::qfs::MODE_READ);
-  if (slot == -1) {
-    kernel::log("load: file not found");
-    return 0;
-  }
-
-  // Allocate buffer matching the executable page size. Binaries larger than
-  // this can't fit in the executable page and must be rejected.
-  var max_size = kernel::process::DEFAULT_EXECUTABLE_SIZE;
-  var binary = new byte[max_size];
-  var ptr = &binary[0];
-  var total: byte = 0;
-
-  // Read words (not bytes) since binaries are 32-bit word-oriented.
-  kernel::log("load: reading file");
-  var n = kernel::fs::qfs::file_read_words(slot, ptr, max_size);
-  while (n > 0) {
-    total = total + n;
-    ptr = <unsafe *byte>(<unsafe byte>ptr + n);
-    n = kernel::fs::qfs::file_read_words(slot, ptr, max_size - total);
-  }
-
-  // Check if the file had more data than we could read.
-  var overflow: byte = 0;
-  if (total == max_size) {
-    var dummy: byte = 0;
-    if (kernel::fs::qfs::file_read_words(slot, &dummy, 1) > 0) {
-      overflow = 1;
-    }
-  }
-
-  len binary = total;
-  kernel::fs::qfs::file_close(slot);
-
-  if (overflow) {
-    kernel::log("load: binary too large for executable page");
-    delete binary;
-    return 0;
-  }
-
-  kernel::log("load: creating process");
-  if (total == 0) {
-    kernel::log("load: no data read");
-    delete binary;
-    return 0;
-  }
-
-  var pid = kernel::process::create_process(binary, parent_id, args, args_len);
-  kernel::log("load: process created");
-  delete binary;
-  return pid;
 }
 
 function main(): void {

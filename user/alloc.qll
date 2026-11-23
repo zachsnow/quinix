@@ -1,10 +1,14 @@
 // Userspace allocator wrapper.
-// Sets heap to 0x4000 (virtual heap address) and provides system::alloc/dealloc.
-// Must match kernel's memory layout: exec(0x1000, 8KB) + gap(4KB) + heap(0x4000)
+// The kernel passes the virtual address of the process heap in r34;
+// user/entrypoint.qasm stores it in `system::heap_base` before global
+// initialization. The heap size is std::HEAP_SIZE; the kernel maps a heap
+// of exactly that size (kernel::process::DEFAULT_HEAP_SIZE).
 namespace system {
+  .extern global heap_base: byte;
+
   function _ensure_heap(): void {
     if (!std::heap) {
-      std::heap = <unsafe * byte>0x4000;
+      std::heap = <unsafe * byte>heap_base;
     }
   }
 

@@ -15,6 +15,9 @@ namespace kernel {
       .constant global FAT_FREE: byte = 0x00000000;
       .constant global FAT_END: byte = 0xFFFFFFFF;
       .constant global FAT_RESERVED: byte = 0xFFFFFFFE;
+      // Returned by fat_read on I/O error or an out-of-range sector. Not a
+      // valid sector, so chain walks treat it as the end of a corrupt chain.
+      .constant global FAT_ERROR: byte = 0xFFFFFFFD;
 
       // Directory entry flags.
       .constant global DIRENT_FREE: byte = 0x00;
@@ -122,59 +125,121 @@ namespace kernel {
       // FAT Operations
       /////////////////////////////////////////////////////////////////////
 
-      // Read a FAT entry for a given data sector.
-      // Note: FAT index equals sector number (not offset from data_start)
-      function fat_read(data_sector: byte): byte {
-        var fat_index = data_sector;
-        var fat_sector = sb.fat_start + fat_index / FAT_ENTRIES_PER_SECTOR;
-        var fat_offset = fat_index % FAT_ENTRIES_PER_SECTOR;
+      // One-sector, write-through FAT cache. Only the kernel writes the disk,
+      // so the cache stays coherent. Sector 0 (the superblock) is never a
+      // FAT sector, so 0 means "empty".
+      global fat_cache: byte[128] = [0; 128];
+      global fat_cache_sector: byte = 0;
 
-        if (!block::read_sector(fat_sector, &sector_buffer[0])) {
-          return FAT_FREE;
+      // Hint for where fat_alloc starts scanning.
+      global fat_alloc_hint: byte = 0;
+
+      function _fat_load(fat_sector: byte): bool {
+        if (fat_cache_sector == fat_sector) {
+          return true;
         }
-
-        return sector_buffer[fat_offset];
-      }
-
-      // Write a FAT entry for a given data sector.
-      // Note: FAT index equals sector number (not offset from data_start)
-      function fat_write(data_sector: byte, value: byte): bool {
-        var fat_index = data_sector;
-        var fat_sector = sb.fat_start + fat_index / FAT_ENTRIES_PER_SECTOR;
-        var fat_offset = fat_index % FAT_ENTRIES_PER_SECTOR;
-
-        if (!block::read_sector(fat_sector, &sector_buffer[0])) {
+        if (!block::read_sector(fat_sector, &fat_cache[0])) {
+          fat_cache_sector = 0;
           return false;
         }
+        fat_cache_sector = fat_sector;
+        return true;
+      }
 
-        sector_buffer[fat_offset] = value;
+      // Read a FAT entry for a given sector. Returns FAT_ERROR on an I/O
+      // error or out-of-range sector.
+      // Note: FAT index equals sector number (not offset from data_start)
+      function fat_read(sector: byte): byte {
+        if (sector >= sb.total_sectors) {
+          return FAT_ERROR;
+        }
+        if (!_fat_load(sb.fat_start + sector / FAT_ENTRIES_PER_SECTOR)) {
+          kernel::log("qfs: FAT read failed");
+          return FAT_ERROR;
+        }
+        return fat_cache[sector % FAT_ENTRIES_PER_SECTOR];
+      }
 
-        return block::write_sector(fat_sector, &sector_buffer[0]);
+      // Write a FAT entry for a given sector.
+      function fat_write(sector: byte, value: byte): bool {
+        if (sector >= sb.total_sectors) {
+          return false;
+        }
+        var fat_sector = sb.fat_start + sector / FAT_ENTRIES_PER_SECTOR;
+        if (!_fat_load(fat_sector)) {
+          return false;
+        }
+        fat_cache[sector % FAT_ENTRIES_PER_SECTOR] = value;
+        if (!block::write_sector(fat_sector, &fat_cache[0])) {
+          fat_cache_sector = 0;
+          return false;
+        }
+        return true;
+      }
+
+      // Whether `sector` is a data sector (may be allocated to a chain).
+      function _is_data_sector(sector: byte): bool {
+        return sector >= sb.data_start && sector < sb.total_sectors;
+      }
+
+      // The sector following `sector` in its chain, or 0 at the end of the
+      // chain. A FAT entry that is not a valid data sector (free, reserved,
+      // I/O error, out of range) also ends the chain.
+      function chain_next(sector: byte): byte {
+        var next = fat_read(sector);
+        if (next == FAT_END) {
+          return 0;
+        }
+        if (!_is_data_sector(next)) {
+          kernel::log("qfs: corrupt FAT chain");
+          return 0;
+        }
+        return next;
       }
 
       // Allocate a free sector, returns 0 on failure.
       function fat_alloc(): byte {
-        for (var sector = sb.data_start; sector < sb.total_sectors; sector = sector + 1) {
-          if (fat_read(sector) == FAT_FREE) {
+        var count = sb.total_sectors - sb.data_start;
+        if (!_is_data_sector(fat_alloc_hint)) {
+          fat_alloc_hint = sb.data_start;
+        }
+        var sector = fat_alloc_hint;
+        for (var i: byte = 0; i < count; i = i + 1) {
+          var entry = fat_read(sector);
+          if (entry == FAT_FREE) {
             if (!fat_write(sector, FAT_END)) {
               return 0;
             }
             sb.free_sectors = sb.free_sectors - 1;
             _write_superblock();
+            fat_alloc_hint = sector + 1;
             return sector;
+          }
+          sector = sector + 1;
+          if (sector >= sb.total_sectors) {
+            sector = sb.data_start;
           }
         }
         return 0;
       }
 
-      // Free a chain of sectors starting at first_sector.
+      // Free a chain of sectors starting at first_sector. Stops at the end
+      // of the chain, at an invalid entry, or after visiting as many sectors
+      // as the disk has (so a cyclic chain terminates).
       function fat_free(first_sector: byte): void {
         var sector = first_sector;
-        while (sector != FAT_END && sector != FAT_FREE && sector != 0) {
+        var steps: byte = 0;
+        while (_is_data_sector(sector) && steps < sb.total_sectors) {
           var next = fat_read(sector);
-          fat_write(sector, FAT_FREE);
+          if (!fat_write(sector, FAT_FREE)) {
+            break;
+          }
           sb.free_sectors = sb.free_sectors + 1;
+          if (next == FAT_END) {
+            break;
+          }
           sector = next;
+          steps = steps + 1;
         }
         _write_superblock();
       }
@@ -260,19 +325,6 @@ namespace kernel {
         return block::write_sector(sector, &sector_buffer[0]);
       }
 
-      // Legacy wrappers for root directory (used by file_close).
-      function _read_dirent(index: byte, entry: *dirent): bool {
-        var sector = sb.root_start + index / DIRENT_PER_SECTOR;
-        var slot = index % DIRENT_PER_SECTOR;
-        return _read_dirent_at(sector, slot, entry);
-      }
-
-      function _write_dirent(index: byte, entry: *dirent): bool {
-        var sector = sb.root_start + index / DIRENT_PER_SECTOR;
-        var slot = index % DIRENT_PER_SECTOR;
-        return _write_dirent_at(sector, slot, entry);
-      }
-
       // Compare a string to a fixed-size name array (24 chars).
       function _name_match(name: byte[24], str: string): bool {
         for (var i: byte = 0; i < 24; i = i + 1) {
@@ -292,19 +344,45 @@ namespace kernel {
         return len str <= 24;
       }
 
+      // Whether a directory entry is in use (and not deleted).
+      function _dirent_live(entry: *dirent): bool {
+        return (entry->flags & DIRENT_USED) != 0 && (entry->flags & DIRENT_DELETED) == 0;
+      }
+
+      // Whether the directory starting at `dir_sector` has no live entries.
+      function dir_empty(dir_sector: byte): bool {
+        var entry: dirent;
+        var sector = dir_sector;
+        var steps: byte = 0;
+        while (sector != 0 && steps < sb.total_sectors) {
+          for (var slot: byte = 0; slot < DIRENT_PER_SECTOR; slot = slot + 1) {
+            if (!_read_dirent_at(sector, slot, &entry)) {
+              return false;
+            }
+            if (_dirent_live(&entry)) {
+              return false;
+            }
+          }
+          sector = chain_next(sector);
+          steps = steps + 1;
+        }
+        return true;
+      }
+
       // Find a directory entry by name in a directory.
       // Follows FAT chain for multi-sector directories.
       // Returns result with sector/slot if found, or found=false.
       function dir_find_in(dir_sector: byte, name: string, entry: *dirent): dir_result {
         var result: dir_result = dir_result { sector = 0, slot = 0, found = false };
         var sector = dir_sector;
+        var steps: byte = 0;
 
-        while (sector != FAT_END && sector != FAT_FREE && sector != 0) {
+        while (sector != 0 && steps < sb.total_sectors) {
           for (var slot: byte = 0; slot < DIRENT_PER_SECTOR; slot = slot + 1) {
             if (!_read_dirent_at(sector, slot, entry)) {
               continue;
             }
-            if ((entry->flags & DIRENT_USED) != 0 && (entry->flags & DIRENT_DELETED) == 0) {
+            if (_dirent_live(entry)) {
               if (_name_match(entry->name, name)) {
                 result.sector = sector;
                 result.slot = slot;
@@ -313,7 +391,8 @@ namespace kernel {
               }
             }
           }
-          sector = fat_read(sector);
+          sector = chain_next(sector);
+          steps = steps + 1;
         }
 
         return result;
@@ -327,8 +406,9 @@ namespace kernel {
         var sector = dir_sector;
         var prev_sector: byte = 0;
         var entry: dirent;
+        var steps: byte = 0;
 
-        while (sector != FAT_END && sector != FAT_FREE && sector != 0) {
+        while (sector != 0 && steps < sb.total_sectors) {
           for (var slot: byte = 0; slot < DIRENT_PER_SECTOR; slot = slot + 1) {
             if (!_read_dirent_at(sector, slot, &entry)) {
               continue;
@@ -341,7 +421,8 @@ namespace kernel {
             }
           }
           prev_sector = sector;
-          sector = fat_read(sector);
+          sector = chain_next(sector);
+          steps = steps + 1;
         }
 
         // No free slot found - allocate a new sector.
@@ -350,41 +431,20 @@ namespace kernel {
           return result;
         }
 
-        // Link the new sector to the chain.
-        if (prev_sector != 0) {
-          fat_write(prev_sector, new_sector);
-        }
-
-        // Clear the new sector.
+        // Clear the new sector, then link it to the chain.
         for (var i: byte = 0; i < SECTOR_SIZE; i = i + 1) {
           sector_buffer[i] = 0;
         }
-        block::write_sector(new_sector, &sector_buffer[0]);
+        if (!block::write_sector(new_sector, &sector_buffer[0]) ||
+            prev_sector == 0 || !fat_write(prev_sector, new_sector)) {
+          fat_free(new_sector);
+          return result;
+        }
 
         result.sector = new_sector;
         result.slot = 0;
         result.found = true;
         return result;
-      }
-
-      // Legacy wrapper: find in root directory.
-      function dir_find(name: string, entry: *dirent): byte {
-        var result = dir_find_in(sb.root_start, name, entry);
-        if (result.found) {
-          // Return a flat index for backwards compatibility.
-          // This only works correctly for single-sector root.
-          return result.slot;
-        }
-        return -1;
-      }
-
-      // Legacy wrapper: find free in root directory.
-      function dir_find_free(): byte {
-        var result = dir_find_free_in(sb.root_start);
-        if (result.found) {
-          return result.slot;
-        }
-        return -1;
       }
 
       // Create an entry in a directory.
@@ -412,15 +472,6 @@ namespace kernel {
         return _write_dirent_at(result->sector, result->slot, &entry);
       }
 
-      // Legacy wrapper: create in root directory.
-      function dir_create(name: string, first_sector: byte, size: byte): byte {
-        var result: dir_result;
-        if (!dir_create_in(sb.root_start, name, first_sector, size, DIRENT_USED, &result)) {
-          return -1;
-        }
-        return result.slot;
-      }
-
       // Delete an entry at (sector, slot) and free its sectors.
       function dir_delete_at(sector: byte, slot: byte): bool {
         var entry: dirent;
@@ -428,7 +479,18 @@ namespace kernel {
           return false;
         }
 
-        if ((entry.flags & DIRENT_USED) == 0) {
+        if (!_dirent_live(&entry)) {
+          return false;
+        }
+
+        // Refuse to delete non-empty directories (their entries would be
+        // orphaned) and open files.
+        if ((entry.flags & DIRENT_DIRECTORY) != 0 && !dir_empty(entry.first_sector)) {
+          kernel::log("qfs: directory not empty");
+          return false;
+        }
+        if (_is_open(sector, slot)) {
+          kernel::log("qfs: file is open");
           return false;
         }
 
@@ -439,12 +501,9 @@ namespace kernel {
 
         // Mark as deleted.
         entry.flags = DIRENT_DELETED;
+        entry.first_sector = 0;
+        entry.size = 0;
         return _write_dirent_at(sector, slot, &entry);
-      }
-
-      // Legacy wrapper: delete from root by index.
-      function dir_delete(index: byte): bool {
-        return dir_delete_at(sb.root_start, index);
       }
 
       /////////////////////////////////////////////////////////////////////
@@ -527,10 +586,11 @@ namespace kernel {
               comp_len = 0;
             }
           } else {
-            if (comp_len < 24) {
-              component[comp_len] = ch;
-              comp_len = comp_len + 1;
+            if (comp_len >= MAX_NAME_LEN) {
+              return false;
             }
+            component[comp_len] = ch;
+            comp_len = comp_len + 1;
           }
           i = i + 1;
         }
@@ -563,7 +623,7 @@ namespace kernel {
         }
         var fname_len: byte = len path - fname_start;
         if (fname_len > MAX_NAME_LEN) {
-          fname_len = MAX_NAME_LEN;
+          return 0;
         }
         for (var i: byte = 0; i < fname_len; i = i + 1) {
           filename[unsafe i] = path[fname_start + i];
@@ -576,13 +636,8 @@ namespace kernel {
         }
 
         // Resolve the parent path.
-        var parent_path: byte[64] = [0; 64];
-        for (var i: byte = 0; i < last_slash && i < 63; i = i + 1) {
-          parent_path[i] = path[i];
-        }
-
         var result: path_result;
-        if (!resolve_path(parent_path[0:last_slash], &result)) {
+        if (!resolve_path(path[0:last_slash], &result)) {
           return 0;
         }
 
@@ -663,6 +718,8 @@ namespace kernel {
         buffer: byte[128];    // Per-file sector buffer
         buffer_sector: byte;  // Sector currently in buffer
         buffer_dirty: bool;   // Buffer has unflushed writes
+        owner: byte;          // PID of the owning process (0 = kernel)
+        flags: byte;          // Directory entry flags
       };
 
       // Table of open files.
@@ -722,7 +779,90 @@ namespace kernel {
         return -1;
       }
 
+      // Whether a file at directory entry (sector, slot) is open.
+      function _is_open(sector: byte, slot: byte): bool {
+        for (var i: byte = 0; i < MAX_OPEN_FILES; i = i + 1) {
+          if (open_files[i].in_use && open_files[i].dir_sector == sector && open_files[i].dir_slot == slot) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      // The owner of an open file slot, or -1 if the slot is invalid or not open.
+      function file_owner(slot: byte): byte {
+        if (slot < 0 || slot >= MAX_OPEN_FILES) {
+          return -1;
+        }
+        if (!open_files[slot].in_use) {
+          return -1;
+        }
+        return open_files[slot].owner;
+      }
+
+      function file_set_owner(slot: byte, owner: byte): void {
+        if (file_owner(slot) != -1) {
+          open_files[slot].owner = owner;
+        }
+      }
+
+      // Directory entry flags of an open file (0 if the slot is not open).
+      function file_flags(slot: byte): byte {
+        if (file_owner(slot) == -1) {
+          return 0;
+        }
+        return open_files[slot].flags;
+      }
+
+      // Close (and flush) all files owned by `owner`.
+      function close_all(owner: byte): void {
+        for (var i: byte = 0; i < MAX_OPEN_FILES; i = i + 1) {
+          if (open_files[i].in_use && open_files[i].owner == owner) {
+            file_close(i);
+          }
+        }
+      }
+
+      // Create an empty file at `path` if nothing exists there.
+      // Returns true if a file now exists at `path`.
+      function create(path: string): bool {
+        if (!initialized && !init()) {
+          return false;
+        }
+        var filename: byte[24] = [0; 24];
+        var filename_len: byte = 0;
+        var parent_sector = resolve_parent(path, &filename[0], &filename_len);
+        if (parent_sector == 0 || filename_len == 0) {
+          return false;
+        }
+        var entry: dirent;
+        var existing = dir_find_in(parent_sector, filename[0:filename_len], &entry);
+        if (existing.found) {
+          return (entry.flags & DIRENT_DIRECTORY) == 0;
+        }
+        var dr: dir_result;
+        return dir_create_in(parent_sector, filename[0:filename_len], 0, 0, DIRENT_USED, &dr);
+      }
+
+      // Delete the file or empty directory at `path`.
+      function remove(path: string): bool {
+        if (!initialized && !init()) {
+          return false;
+        }
+        var result: path_result;
+        if (!resolve_path(path, &result)) {
+          return false;
+        }
+        // The root directory has no entry of its own.
+        if (result.dir_result.sector == 0) {
+          return false;
+        }
+        return dir_delete_at(result.dir_result.sector, result.dir_result.slot);
+      }
+
       // Open a file. Returns file slot index, or -1 on failure.
+      // MODE_WRITE truncates an existing file; MODE_APPEND positions at the
+      // end; both create the file if it doesn't exist.
       function file_open(path: string, mode: byte): byte {
         if (!initialized) {
           if (!init()) {
@@ -747,10 +887,27 @@ namespace kernel {
         var entry: dirent;
         var dr = dir_find_in(parent_sector, filename[0:filename_len], &entry);
 
+        if (dr.found && (entry.flags & DIRENT_DIRECTORY) != 0) {
+          return -1;
+        }
+
         if (mode == MODE_READ) {
           // File must exist.
           if (!dr.found) {
             return -1;
+          }
+        } else if (dr.found && mode == MODE_WRITE) {
+          // Truncate: free the data and update the entry immediately.
+          if (entry.first_sector != 0 || entry.size != 0) {
+            if (_is_open(dr.sector, dr.slot)) {
+              return -1;
+            }
+            fat_free(entry.first_sector);
+            entry.first_sector = 0;
+            entry.size = 0;
+            if (!_write_dirent_at(dr.sector, dr.slot, &entry)) {
+              return -1;
+            }
           }
         } else {
           // For write/append, create if not exists.
@@ -776,6 +933,8 @@ namespace kernel {
         open_files[slot].modified = false;
         open_files[slot].buffer_sector = 0;
         open_files[slot].buffer_dirty = false;
+        open_files[slot].owner = 0;
+        open_files[slot].flags = entry.flags;
 
         if (mode == MODE_APPEND) {
           open_files[slot].position = entry.size;
@@ -784,8 +943,8 @@ namespace kernel {
             var sector = entry.first_sector;
             var remaining = entry.size;
             while (remaining > SECTOR_SIZE * 4) {
-              var next = fat_read(sector);
-              if (next == FAT_END || next == FAT_FREE) {
+              var next = chain_next(sector);
+              if (next == 0) {
                 break;
               }
               sector = next;
@@ -867,9 +1026,12 @@ namespace kernel {
 
           // Move to next sector if needed.
           if (state->position % sector_bytes == 0) {
-            var next = fat_read(state->current_sector);
-            if (next != FAT_END && next != FAT_FREE) {
+            var next = chain_next(state->current_sector);
+            if (next != 0) {
               state->current_sector = next;
+            } else if (state->position < state->file_size) {
+              // Chain ends before the recorded size.
+              break;
             }
           }
         }
@@ -913,9 +1075,12 @@ namespace kernel {
 
           // Move to next sector if needed.
           if ((state->position / 4) % sector_words == 0) {
-            var next = fat_read(state->current_sector);
-            if (next != FAT_END && next != FAT_FREE) {
+            var next = chain_next(state->current_sector);
+            if (next != 0) {
               state->current_sector = next;
+            } else if (state->position < state->file_size) {
+              // Chain ends before the recorded size.
+              break;
             }
           }
         }
@@ -951,14 +1116,17 @@ namespace kernel {
 
           // Allocate new sector if at end of current one.
           if (state->position > 0 && state->position % sector_bytes == 0) {
-            var next = fat_read(state->current_sector);
-            if (next == FAT_END || next == FAT_FREE) {
+            var next = chain_next(state->current_sector);
+            if (next == 0) {
               // Allocate new sector.
               var new_sector = fat_alloc();
               if (new_sector == 0) {
                 break;
               }
-              fat_write(state->current_sector, new_sector);
+              if (!fat_write(state->current_sector, new_sector)) {
+                fat_free(new_sector);
+                break;
+              }
               state->current_sector = new_sector;
             } else {
               state->current_sector = next;
