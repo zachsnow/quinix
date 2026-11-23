@@ -27,6 +27,25 @@ function floatToInt(f: number): number {
   return floatIntView[0];
 }
 
+/**
+ * FTOI semantics: truncate toward zero; negative results are two's
+ * complement (so in-range values work for both signed and unsigned use).
+ * Out-of-range values saturate: >= 2^32 - 1 (and +Infinity) gives
+ * 0xFFFFFFFF, <= -2^31 (and -Infinity) gives 0x80000000. NaN gives 0.
+ */
+function floatToTruncatedInt(f: number): number {
+  if (f !== f) {
+    return 0;
+  }
+  if (f >= 0xFFFFFFFF) {
+    return 0xFFFFFFFF;
+  }
+  if (f <= -0x80000000) {
+    return 0x80000000;
+  }
+  return Math.trunc(f) >>> 0;
+}
+
 type Registers = Uint32Array;
 
 /**
@@ -1211,6 +1230,10 @@ class VM {
           registers[dr] =
             Math.imul(registers[sr0], registers[sr1]) >>> 0;
           break;
+        // Division semantics (DIV, MOD, SDIV, SMOD): division by zero does
+        // not fault and produces 0 (x/0 is +/-Infinity or NaN, both of which
+        // `>>> 0` maps to 0). Quotients truncate toward zero. SDIV of
+        // INT_MIN by -1 wraps to INT_MIN; SMOD takes the sign of the dividend.
         case Operation.DIV:
           registers[dr] =
             (registers[sr0] / registers[sr1]) >>> 0;
@@ -1231,6 +1254,8 @@ class VM {
         case Operation.NOT:
           registers[dr] = ~registers[sr0] >>> 0;
           break;
+        // Shift semantics (SHL, SHR, SAR): only the low 5 bits of the shift
+        // count are used, i.e. the count is taken modulo 32.
         case Operation.SHL:
           registers[dr] =
             (registers[sr0] << (registers[sr1] & 0x1f)) >>> 0;
@@ -1362,8 +1387,7 @@ class VM {
           break;
         }
         case Operation.FTOI: {
-          const f = intToFloat(registers[sr0]);
-          registers[dr] = Math.trunc(f) >>> 0;
+          registers[dr] = floatToTruncatedInt(intToFloat(registers[sr0]));
           break;
         }
 

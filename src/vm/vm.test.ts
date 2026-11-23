@@ -362,6 +362,22 @@ describe("VM", () => {
     ]);
   });
 
+  test("edge semantics: ftoi saturates, division by zero is 0, shifts mod 32", () => {
+    return Promise.all([
+      expect(run(unaryOp(Operation.FTOI, floatToInt(NaN)))).resolves.toBe(0),
+      expect(run(unaryOp(Operation.FTOI, floatToInt(5e9)))).resolves.toBe(0xFFFFFFFF),
+      expect(run(unaryOp(Operation.FTOI, floatToInt(Infinity)))).resolves.toBe(0xFFFFFFFF),
+      expect(run(unaryOp(Operation.FTOI, floatToInt(-5e9)))).resolves.toBe(0x80000000),
+      expect(run(unaryOp(Operation.FTOI, floatToInt(3e9)))).resolves.toBe(3000000000),
+      expect(run(binaryOp(Operation.DIV, 7, 0))).resolves.toBe(0),
+      expect(run(binaryOp(Operation.MOD, 7, 0))).resolves.toBe(0),
+      expect(run(binaryOp(Operation.SDIV, (-7 >>> 0), 0))).resolves.toBe(0),
+      expect(run(binaryOp(Operation.SMOD, (-7 >>> 0), 0))).resolves.toBe(0),
+      expect(run(binaryOp(Operation.SHL, 1, 33))).resolves.toBe(2),
+      expect(run(binaryOp(Operation.SHR, 4, 33))).resolves.toBe(2),
+    ]);
+  });
+
   // Display peripheral tests
   describe("DisplayPeripheral", () => {
     // Helper: create a program that reads peripheral info and stores it, then halts
