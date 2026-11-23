@@ -162,6 +162,14 @@ abstract class Type extends Syntax {
   }
 
   /**
+   * Whether this type is a non-float numeric type (`byte`, `int`, or an alias).
+   * Integer types can be used as indices and sizes.
+   */
+  public get isInteger(): boolean {
+    return this.isConvertibleTo(Type.Byte) || this.isConvertibleTo(Type.Int);
+  }
+
+  /**
    * Whether this type is a floating point type.
    */
   public get isFloat(): boolean {

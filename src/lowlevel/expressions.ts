@@ -1168,8 +1168,8 @@ class NewArrayExpression extends Expression {
 
     // Size should be a number.
     const sizeType = this.size.typecheck(context);
-    if (!sizeType.numeric) {
-      this.error(context, `new array size expected numeric type, actual ${sizeType}`);
+    if (!sizeType.isInteger) {
+      this.error(context, `new array size expected integer type, actual ${sizeType}`);
     }
 
     // If we've given the expression an initializer, typecheck it. Pass the
@@ -2214,7 +2214,7 @@ class CallExpression extends Expression {
   }
 
   public compile(compiler: Compiler, lvalue?: boolean): Register {
-    const tr = this.expression.compile(compiler, lvalue);
+    const tr = this.expression.compile(compiler);
 
     // TODO: remove this when possible.
     compiler.emitNullCheck(tr);
@@ -2240,7 +2240,7 @@ class CallExpression extends Expression {
       // Compile and push each argument.
       this.argumentExpressions.forEach((argumentExpression, i) => {
         const expectedType = this.functionType.argumentTypes[i];
-        let r = argumentExpression.compile(compiler, lvalue);
+        let r = argumentExpression.compile(compiler);
         r = compiler.emitConversion(r, argumentExpression.concreteType, expectedType);
 
         if (expectedType.integral || expectedType.isFloat) {
@@ -2288,10 +2288,6 @@ abstract class SuffixExpression extends Expression {
     public readonly expression: Expression,
   ) {
     super();
-  }
-
-  public get assignable() {
-    return true;
   }
 
   public static build(expression: Expression, suffixes: Suffix[]) {
@@ -2391,6 +2387,11 @@ class DotExpression extends SuffixExpression {
     return er;
   }
 
+  public get assignable() {
+    // A member of a temporary (e.g. `f().x`) is not assignable.
+    return this.expression.assignable;
+  }
+
   public toString() {
     return `(${this.expression}).${this.identifier}`;
   }
@@ -2465,8 +2466,12 @@ class ArrowExpression extends SuffixExpression {
     return er;
   }
 
+  public get assignable() {
+    return true;
+  }
+
   public toString() {
-    return `(${this.expression}).${this.identifier}`;
+    return `(${this.expression})->${this.identifier}`;
   }
 }
 writeOnce(ArrowExpression, 'offset');
@@ -2517,9 +2522,9 @@ class IndexExpression extends SuffixExpression {
       return Type.Error;
     }
 
-    // We can only index by a numeric type.
-    if (!indexType.numeric) {
-      this.error(context, `index expected numeric type, actual ${type}`);
+    // We can only index by an integer type.
+    if (!indexType.isInteger) {
+      this.error(context, `index expected integer type, actual ${indexType}`);
     }
 
     // We may have an invalid type for which we cannot compute a size;
@@ -2587,6 +2592,15 @@ class IndexExpression extends SuffixExpression {
     return er;
   }
 
+  public get assignable() {
+    // Elements of slices and pointers live elsewhere; elements of an array
+    // are assignable only when the array is.
+    if (this.expression.concreteType.resolve() instanceof ArrayType) {
+      return this.expression.assignable;
+    }
+    return true;
+  }
+
   public toString() {
     return `(${this.expression})[${this.index}]`;
   }
@@ -2638,14 +2652,14 @@ class SliceExpression extends SuffixExpression {
     // Typecheck lo and hi if present.
     if (this.lo) {
       const loType = this.lo.typecheck(context);
-      if (!loType.numeric) {
-        this.error(context, `slice lo index expected numeric type, actual ${loType}`);
+      if (!loType.isInteger) {
+        this.error(context, `slice lo index expected integer type, actual ${loType}`);
       }
     }
     if (this.hi) {
       const hiType = this.hi.typecheck(context);
-      if (!hiType.numeric) {
-        this.error(context, `slice hi index expected numeric type, actual ${hiType}`);
+      if (!hiType.isInteger) {
+        this.error(context, `slice hi index expected integer type, actual ${hiType}`);
       }
     }
 
