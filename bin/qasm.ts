@@ -1,10 +1,9 @@
 #! /usr/bin/env bun
 import fs from "fs";
 
-import { AssemblyProgram } from "@/assembly/assembly";
 import { logger } from "@/lib/logger";
-import { getTargetIncludes, isValidTarget, parseArguments } from "@server/cli";
-import { readFiles } from "@server/fs";
+import { isValidTarget, parseArguments } from "@server/cli";
+import { assemble, parseQASMFiles } from "./lib/toolchain";
 
 const log = logger("qasm");
 
@@ -57,26 +56,12 @@ async function main(): Promise<number | undefined> {
     process.exit(1);
   }
 
-  // Get auto-include files based on target (these go FIRST, especially entrypoint).
-  const autoIncludes = getTargetIncludes(argv.target, ".qasm");
-
-  // Combine: auto-includes first, then user files.
-  const filenames = [...autoIncludes, ...argv.files];
-
-  // Parse.
-  const programTexts = await readFiles(filenames);
-  const assemblyPrograms: AssemblyProgram[] = programTexts.map(
-    (programText, i) => {
-      return AssemblyProgram.parse(programText, filenames[i]);
-    }
-  );
-
-  // Build.
-  const assemblyProgram = AssemblyProgram.concat(assemblyPrograms);
+  // Parse: auto-includes first (especially the entrypoint), then user files.
+  const assemblyProgram = await parseQASMFiles(argv.files, argv.target);
   log.debug(`assembly program:\n${assemblyProgram}\n`);
 
   // Assemble.
-  const [messages, program] = assemblyProgram.assemble();
+  const { messages, program } = assemble(assemblyProgram);
   if (!program) {
     process.stderr.write(`${messages || "internal error"}\n`);
     return -1;

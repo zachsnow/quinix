@@ -33,6 +33,7 @@ import {
   SECTOR_SIZE_WORDS,
   writeSuperblock,
 } from '@server/qfs';
+import { parseArguments } from '@server/cli';
 
 interface Options {
   sectors: number;
@@ -44,81 +45,65 @@ interface Options {
   from: string;
 }
 
-function printUsage(): void {
-  console.log(`qfs - QFS filesystem tool
+const USAGE = `QFS filesystem tool
 
-Usage:
-  qfs create [image] [--sectors N]    Create empty filesystem (default: out.qfs)
-  qfs create [image] --from <dir>     Create image from directory
-  qfs add <image> <file> [--name N]   Add file to image
-  qfs mkdir <image> <path>            Create directory
-  qfs list <image> [path]             List files in image
-  qfs extract <image> <file> [-o P]   Extract file from image
-  qfs dump <image>                    Debug dump of image
+Commands:
+  create [image] [--sectors N]    Create empty filesystem (default: out.qfs)
+  create [image] --from <dir>     Create image from directory
+  add <image> <file> [--name N]   Add file to image
+  mkdir <image> <path>            Create directory
+  list <image> [path]             List files in image
+  extract <image> <file> [-o P]   Extract file from image
+  dump <image>                    Debug dump of image`;
 
-Options:
-  -h, --help         Show this help
-  -v, --verbose      Verbose output
-  -s, --sectors N    Total sectors for create (default: 1024)
-  -f, --fat-sectors  FAT sectors (default: auto)
-  --from DIR         Create image from directory contents
-  -x, --exec         Mark file as executable (add)
-  -n, --name NAME    Override filename (add)
-  -o, --output PATH  Output path (extract)`);
+function parseCount(name: string, value: string): number {
+  if (!/^[0-9]+$/.test(value)) {
+    console.error(`Error: --${name} requires a number, got '${value}'`);
+    process.exit(1);
+  }
+  return parseInt(value, 10);
 }
 
-function parseArgs(): { command: string; args: string[]; options: Options } {
-  const argv = process.argv.slice(2);
+function parseCommandLine(): { command: string; args: string[]; options: Options } {
+  const argv = parseArguments<{
+    args: string[];
+    sectors: string;
+    'fat-sectors': string;
+    from: string;
+    name: string;
+    output: string;
+    exec: boolean;
+  }>('qfs', '$0 <command> [args..]', USAGE, {
+    options: {
+      sectors: { alias: 's', describe: 'total sectors for create', type: 'string', default: '1024' },
+      'fat-sectors': { alias: 'f', describe: 'FAT sectors for create (default: auto)', type: 'string', default: '0' },
+      from: { describe: 'create image from directory contents', type: 'string', default: '' },
+      exec: { alias: 'x', describe: 'mark file as executable (add)', type: 'boolean', default: false },
+      name: { alias: 'n', describe: 'override filename (add)', type: 'string', default: '' },
+      output: { alias: 'o', describe: 'output path (extract)', type: 'string', default: '' },
+    },
+    positional: {
+      name: 'args',
+      describe: 'the command and its arguments',
+      array: true,
+    },
+  });
+
   const options: Options = {
-    sectors: 1024,
-    fatSectors: 0,
-    name: '',
-    output: '',
-    verbose: false,
-    exec: false,
-    from: '',
+    sectors: parseCount('sectors', argv.sectors),
+    fatSectors: parseCount('fat-sectors', argv['fat-sectors']),
+    name: argv.name,
+    output: argv.output,
+    verbose: argv.verbose,
+    exec: argv.exec,
+    from: argv.from,
   };
-  const positional: string[] = [];
+  const command = argv.args[0] || '';
+  return { command, args: argv.args.slice(1), options };
+}
 
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === '-h' || arg === '--help') {
-      printUsage();
-      process.exit(0);
-    } else if (arg === '-s' || arg === '--sectors') {
-      const val = argv[++i];
-      options.sectors = parseInt(val, 10);
-      if (isNaN(options.sectors)) {
-        console.error(`Error: --sectors requires a number, got '${val}'`);
-        process.exit(1);
-      }
-    } else if (arg === '-f' || arg === '--fat-sectors') {
-      const val = argv[++i];
-      options.fatSectors = parseInt(val, 10);
-      if (isNaN(options.fatSectors)) {
-        console.error(`Error: --fat-sectors requires a number, got '${val}'`);
-        process.exit(1);
-      }
-    } else if (arg === '--from') {
-      options.from = argv[++i] || '';
-    } else if (arg === '-n' || arg === '--name') {
-      options.name = argv[++i] || '';
-    } else if (arg === '-o' || arg === '--output') {
-      options.output = argv[++i] || '';
-    } else if (arg === '-v' || arg === '--verbose') {
-      options.verbose = true;
-    } else if (arg === '-x' || arg === '--exec') {
-      options.exec = true;
-    } else if (arg.startsWith('-')) {
-      console.error(`Unknown option: ${arg}`);
-      process.exit(1);
-    } else {
-      positional.push(arg);
-    }
-  }
-
-  const command = positional[0] || '';
-  return { command, args: positional.slice(1), options };
+function printUsage(): void {
+  console.log(`qfs - ${USAGE}\n\nRun 'qfs --help' for options.`);
 }
 
 // ============================================================
@@ -252,6 +237,7 @@ async function cmdCreate(args: string[], options: Options): Promise<void> {
   fs.closeSync(fd);
 
   // If --from was specified, add all files
+  let failures = 0;
   if (options.from && filesToAdd.length > 0) {
     const image = new QFSImage(outputPath);
     await image.open();
@@ -260,12 +246,13 @@ async function cmdCreate(args: string[], options: Options): Promise<void> {
       const sb = image.getSuperblock();
 
       // Process entries in order (directories first at each level)
-      for (const entry of filesToAdd) {
+      entries: for (const entry of filesToAdd) {
         const parts = entry.qfsPath.split('/');
         const name = parts[parts.length - 1];
 
         if (name.length > MAX_FILENAME_LEN) {
-          console.warn(`  Skipping '${entry.qfsPath}': name too long`);
+          console.error(`  Error: name too long (max ${MAX_FILENAME_LEN} chars): ${entry.qfsPath}`);
+          failures++;
           continue;
         }
 
@@ -277,7 +264,8 @@ async function cmdCreate(args: string[], options: Options): Promise<void> {
             parentSector = found.entry.firstSector;
           } else {
             console.error(`  Error: parent directory not found for ${entry.qfsPath}`);
-            break;
+            failures++;
+            continue entries;
           }
         }
 
@@ -285,6 +273,7 @@ async function cmdCreate(args: string[], options: Options): Promise<void> {
           const newSector = image.createDirectory(parentSector, name);
           if (newSector === null) {
             console.error(`  Error creating directory: ${entry.qfsPath}`);
+            failures++;
           } else {
             console.log(`  Created directory: ${entry.qfsPath}`);
           }
@@ -293,6 +282,7 @@ async function cmdCreate(args: string[], options: Options): Promise<void> {
           const slot = image.findFreeSlot(parentSector);
           if (slot === null) {
             console.error(`  Error: directory full for ${entry.qfsPath}`);
+            failures++;
             continue;
           }
 
@@ -311,6 +301,10 @@ async function cmdCreate(args: string[], options: Options): Promise<void> {
     }
   }
 
+  if (failures) {
+    console.error(`Error: ${failures} entr${failures === 1 ? 'y' : 'ies'} could not be added`);
+    process.exit(1);
+  }
   console.log('Done.');
 }
 
@@ -635,7 +629,7 @@ async function cmdDump(args: string[]): Promise<void> {
 // ============================================================
 
 async function main(): Promise<void> {
-  const { command, args, options } = parseArgs();
+  const { command, args, options } = parseCommandLine();
 
   switch (command) {
     case 'create':

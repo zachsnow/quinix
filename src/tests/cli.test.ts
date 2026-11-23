@@ -71,6 +71,54 @@ describe('qvm', () => {
     const result = await $`bun run ${path.join(ROOT_DIR, 'bin/qvm.ts')} ${qbinOutput}`.quiet().nothrow();
     expect(result.exitCode).toBe(0);
   });
+
+  test('accepts a hex --size', async () => {
+    const qasmInput = tmpFile('size.qasm');
+    const qbinOutput = tmpFile('size.qbin');
+    fs.writeFileSync(qasmInput, 'constant r0 0x7\nhalt\n');
+    await $`bun run ${path.join(ROOT_DIR, 'bin/qasm.ts')} -o ${qbinOutput} --target=none ${qasmInput}`.quiet().nothrow();
+
+    const result = await $`bun run ${path.join(ROOT_DIR, 'bin/qvm.ts')} --size 0x10000 ${qbinOutput}`.quiet().nothrow();
+    expect(result.exitCode).toBe(7);
+  });
+
+  test('reports VM errors on stderr without --verbose', async () => {
+    const qasmInput = tmpFile('fault.qasm');
+    const qbinOutput = tmpFile('fault.qbin');
+    // Load from far beyond the end of memory.
+    fs.writeFileSync(qasmInput, 'constant r0 0xfffffff0\nload r0 r0\nhalt\n');
+    await $`bun run ${path.join(ROOT_DIR, 'bin/qasm.ts')} -o ${qbinOutput} --target=none ${qasmInput}`.quiet().nothrow();
+
+    const result = await $`bun run ${path.join(ROOT_DIR, 'bin/qvm.ts')} ${qbinOutput}`.quiet().nothrow();
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr.toString()).toContain('error:');
+  });
+});
+
+describe('qrun', () => {
+  test('runs in-process without writing intermediates to the cwd', async () => {
+    const dir = tmpFile('qrun');
+    fs.mkdirSync(dir, { recursive: true });
+    const input = path.join(dir, 'prog.qll');
+    fs.writeFileSync(input, 'function main(): byte { return 3; }');
+
+    const result = await $`bun run ${path.join(ROOT_DIR, 'bin/qrun.ts')} ${input}`.cwd(dir).quiet().nothrow();
+    expect(result.exitCode).toBe(3);
+    expect(fs.readdirSync(dir)).toEqual(['prog.qll']);
+  }, 15000);
+});
+
+describe('qfs', () => {
+  test('create --from exits non-zero when entries cannot be added', async () => {
+    const dir = tmpFile('qfs-src');
+    fs.mkdirSync(path.join(dir, 'a'.repeat(40)), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'a'.repeat(40), 'f.txt'), 'hi');
+    fs.writeFileSync(path.join(dir, 'ok.txt'), 'ok');
+
+    const result = await $`bun run ${path.join(ROOT_DIR, 'bin/qfs.ts')} create ${tmpFile('t.qfs')} --from ${dir}`.quiet().nothrow();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain('parent directory not found');
+  });
 });
 
 describe('qllc + qasm + qvm pipeline', () => {
