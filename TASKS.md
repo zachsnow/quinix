@@ -157,7 +157,7 @@ Results of a full-repo review (2026-11-22), prioritized by impact.
 - [x] **B5** (P2) `build.sh`: `cd "$(dirname "$0")"`; don't clobber `TMPDIR`; document `jq`; decide on bundling all tools.
 - [x] **B6** (P2) Fix `kernel/build.sh --compiled` expectation of `build/bin/*.js`.
 - [x] **B7** (P2) `watch.sh`: remove nonexistent `lib/`; survive failed rebuilds.
-- [ ] **B8** (P3) Clean up stale `.worktrees/` (verify no unmerged work first). *Pending confirmation: all merged except `qasm-tests` (1 commit superseded by main's runner); `fault-reason` has an untracked generated `examples/user/fault.qasm`.*
+- [x] **B8** (P3) Clean up stale `.worktrees/` (verify no unmerged work first).
 
 ---
 
