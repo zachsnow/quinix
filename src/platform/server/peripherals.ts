@@ -12,6 +12,8 @@ import path from 'path';
 
 const log = logger('vm:peripherals');
 
+const NEWLINE = 0x0a;
+
 
 /**
  * A peripheral to write zero-terminated unicode strings to stdout.
@@ -40,6 +42,8 @@ class DebugInputPeripheral extends BufferedPeripheral {
   private resolvablePromise?: ResolvablePromise<number[]>;
 
   private buffer: number[] = [];
+  private ended = false;
+  private eofReported = false;
   private inputQueue: string[];
 
   public constructor(input?: string[]) {
@@ -61,6 +65,21 @@ class DebugInputPeripheral extends BufferedPeripheral {
       return Promise.resolve(stringToCodePoints(line));
     }
 
+    // A previous chunk may have contained more than one line.
+    const line = this.takeLine();
+    if (line !== undefined) {
+      return Promise.resolve(line);
+    }
+
+    if (this.ended) {
+      if (this.buffer.length > 0 || !this.eofReported) {
+        return this.takeRemainder();
+      }
+      // End of input was already reported; block like a read on a closed terminal
+      // rather than letting the client spin on repeated errors.
+      return new Promise<number[]>(() => {});
+    }
+
     if (this.resolvablePromise) {
       this.resolvablePromise.reject('read while pending');
     }
@@ -71,39 +90,59 @@ class DebugInputPeripheral extends BufferedPeripheral {
     return this.resolvablePromise.promise;
   }
 
-  private listener(data?: Buffer) {
-    if (!this.mapping || !this.resolvablePromise) {
-      this.unmapped();
+  /**
+   * Removes and returns the first complete line from the buffer (without
+   * the newline), or `undefined` if the buffer contains no newline.
+   */
+  private takeLine(): number[] | undefined {
+    const i = this.buffer.indexOf(NEWLINE);
+    if (i === -1) {
+      return undefined;
     }
+    const line = this.buffer.slice(0, i);
+    this.buffer = this.buffer.slice(i + 1);
+    return line;
+  }
 
+  /**
+   * At end of input, returns any unterminated trailing data, or rejects.
+   */
+  private takeRemainder(): Promise<number[]> {
+    if (this.buffer.length > 0) {
+      const rest = this.buffer;
+      this.buffer = [];
+      return Promise.resolve(rest);
+    }
+    this.eofReported = true;
+    return Promise.reject('end of input');
+  }
+
+  private settle(result: Promise<number[]>) {
+    const promise = this.resolvablePromise;
+    this.resolvablePromise = undefined;
+    process.stdin.off('data', this.listener);
+    process.stdin.off('end', this.listener);
+    result.then((v) => promise?.resolve(v), (e) => promise?.reject(e));
+  }
+
+  private listener(data?: Buffer) {
     // End.
     if (data === undefined) {
-      this.resolvablePromise.reject('end of input');
+      this.ended = true;
+      this.settle(this.takeRemainder());
       return;
     }
 
     // Data.
-    const text = data.toString("utf8");
-    const i = text.indexOf('\n');
-    if (i === -1) {
-      log.debug(`${this.name}: no newline, bufferring...`);
-      this.buffer.push(...stringToCodePoints(text));
+    this.buffer.push(...stringToCodePoints(data.toString('utf8')));
+    const line = this.takeLine();
+    if (line === undefined) {
+      log.debug(`${this.name}: no newline, buffering...`);
       return;
     }
 
-    const left = text.substr(0, i);
-    const right = text.substr(i + 1);
-
-    this.buffer.push(...stringToCodePoints(left));
-    const buffer = this.buffer;
-    this.buffer = stringToCodePoints(right);
-
-    log.debug(`${this.name}: newline, resolving`, buffer);
-
-    this.resolvablePromise.resolve(buffer);
-
-    process.stdin.off('data', this.listener);
-    process.stdin.off('end', this.listener);
+    log.debug(`${this.name}: newline, resolving`, line);
+    this.settle(Promise.resolve(line));
   }
 }
 
@@ -234,8 +273,10 @@ class DebugFilePeripheral extends BufferedPeripheral {
       return;
     }
 
-    log.debug(`${this.name}: writing path ${this.path}`);
-    await fs.promises.writeFile(this.path, codePointsToString(data), 'utf-8');
+    const fullPath = path.resolve(this.baseDir, this.path);
+    this.path = '';  // Clear path so next write sets a new path
+    log.debug(`${this.name}: writing path ${fullPath}`);
+    await fs.promises.writeFile(fullPath, codePointsToString(data), 'utf-8');
     log.debug(`${this.name}: write complete`);
   }
 
@@ -248,9 +289,8 @@ class DebugFilePeripheral extends BufferedPeripheral {
     const fullPath = path.resolve(this.baseDir, relativePath);
 
     // Check if this is a binary file (e.g., .qbin extension or no extension)
-    const isBinary = !fullPath.includes('.') ||
-                     fullPath.endsWith('.qbin') ||
-                     fullPath.endsWith('.bin');
+    const extension = path.extname(fullPath);
+    const isBinary = extension === '' || extension === '.qbin' || extension === '.bin';
 
     if (isBinary) {
       // Read as binary - each 4 bytes becomes a 32-bit word
@@ -338,6 +378,7 @@ class FileBlockStorage implements BlockStorage {
   private filePath: string;
   public readonly totalSectors: number;
   private readonly sectorSizeBytes: number;
+  private fd: number | null = null;
 
   constructor(filePath: string, totalSectors: number, sectorSizeWords: number = 128) {
     this.filePath = filePath;
@@ -345,14 +386,26 @@ class FileBlockStorage implements BlockStorage {
     this.sectorSizeBytes = sectorSizeWords * 4; // 4 bytes per word
   }
 
+  /**
+   * Returns the open file descriptor, opening the file on first use.
+   * The file is created only when `create` is set (i.e. on write).
+   */
+  private getFd(create: boolean): number {
+    if (this.fd === null) {
+      if (create && !fs.existsSync(this.filePath)) {
+        fs.writeFileSync(this.filePath, Buffer.alloc(0));
+      }
+      this.fd = fs.openSync(this.filePath, 'r+');
+    }
+    return this.fd;
+  }
+
   async read(lba: number, sectorSize: number): Promise<number[]> {
     // Use synchronous read for now to work with VM's synchronous execution
     const offset = lba * this.sectorSizeBytes;
     const buffer = Buffer.alloc(this.sectorSizeBytes);
 
-    const fd = fs.openSync(this.filePath, 'r');
-    const bytesRead = fs.readSync(fd, buffer, 0, this.sectorSizeBytes, offset);
-    fs.closeSync(fd);
+    const bytesRead = fs.readSync(this.getFd(false), buffer, 0, this.sectorSizeBytes, offset);
 
     const words: number[] = [];
     for (let i = 0; i < sectorSize; i++) {
@@ -386,21 +439,20 @@ class FileBlockStorage implements BlockStorage {
       buffer[i * 4 + 3] = (word >> 24) & 0xff;
     }
 
-    // Use 'a+' to create file if it doesn't exist, then write at offset
-    if (!fs.existsSync(this.filePath)) {
-      fs.writeFileSync(this.filePath, Buffer.alloc(0));
-    }
-    const fd = fs.openSync(this.filePath, 'r+');
-    fs.writeSync(fd, buffer, 0, this.sectorSizeBytes, offset);
-    fs.closeSync(fd);
+    fs.writeSync(this.getFd(true), buffer, 0, this.sectorSizeBytes, offset);
   }
 
   async flush(): Promise<void> {
-    // Sync writes are already flushed
+    if (this.fd !== null) {
+      fs.fsyncSync(this.fd);
+    }
   }
 
   async close(): Promise<void> {
-    // Nothing to close with sync operations
+    if (this.fd !== null) {
+      fs.closeSync(this.fd);
+      this.fd = null;
+    }
   }
 }
 
@@ -629,10 +681,16 @@ class BlockDevicePeripheral extends Peripheral {
 
     // Read sector data from main memory via DMA
     const sourceAddr = bufferPtr + offset;
-    const view = this.vm.dump(sourceAddr, this.sectorSize);
     const data: number[] = [];
-    for (let i = 0; i < this.sectorSize; i++) {
-      data.push(view[i]);
+    try {
+      const view = this.vm.dump(sourceAddr, this.sectorSize);
+      for (let i = 0; i < this.sectorSize; i++) {
+        data.push(view[i]);
+      }
+    } catch (e) {
+      log.debug(`${this.name}: invalid DMA source ${Immediate.toString(sourceAddr)}: ${e}`);
+      this.setError(this.ERR_IO_ERROR);
+      return;
     }
 
     this.storage.write(lba, data, this.sectorSize)

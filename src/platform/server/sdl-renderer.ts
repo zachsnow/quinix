@@ -202,13 +202,25 @@ const sdl = dlopen(getSDLPath(), {
 const SDL_WINDOWPOS_CENTERED = 0x2FFF0000;
 
 /**
+ * Default handling for the window being closed: behave as if the user pressed
+ * Ctrl-C, so the host's SIGINT handling (kill the VM, clean up) runs.
+ */
+function defaultOnQuit() {
+  process.kill(process.pid, "SIGINT");
+}
+
+/**
  * Creates an SDL2-based DisplayRenderer.
  * Opens a window and renders frames to it.
+ *
+ * @param onQuit called when the window is closed (SDL_QUIT); defaults to
+ * raising SIGINT in the current process.
  */
 export function createSDLRenderer(
   title: string = "Quinix Display",
   scale: number = 2,
   onKey?: KeyCallback,
+  onQuit: () => void = defaultOnQuit,
 ): { renderer: DisplayRenderer; cleanup: () => void } {
   // Set app name hint before init (for macOS menu bar)
   const appNameHint = Buffer.from("SDL_APP_NAME\0", "utf8");
@@ -232,9 +244,19 @@ export function createSDLRenderer(
   // Key state: 5 words (word 0 = special/modifier, words 1-4 = ASCII).
   const keyState = new Int32Array(KEY_WORDS);
 
+  let quitRequested = false;
+  let cleanedUp = false;
+
   function pumpEvents(buf: Buffer) {
     while (sdl.symbols.SDL_PollEvent(ptr(buf))) {
       const type = buf.readUInt32LE(0);
+      if (type === SDL_QUIT) {
+        if (!quitRequested) {
+          quitRequested = true;
+          onQuit();
+        }
+        continue;
+      }
       if (type === SDL_KEYDOWN || type === SDL_KEYUP) {
         // SDL_KeyboardEvent: keysym.sym is at byte offset 20
         const sym = buf.readInt32LE(20);
@@ -275,6 +297,10 @@ export function createSDLRenderer(
   }, 50);
 
   const displayRenderer: DisplayRenderer = (pixels, width, height) => {
+    if (cleanedUp) {
+      return;
+    }
+
     // Create or recreate window/texture if dimensions changed
     if (width !== currentWidth || height !== currentHeight) {
       // Clean up old resources
@@ -347,6 +373,10 @@ export function createSDLRenderer(
   };
 
   const cleanup = () => {
+    if (cleanedUp) {
+      return;
+    }
+    cleanedUp = true;
     clearInterval(pollInterval);
     if (texture) {
       sdl.symbols.SDL_DestroyTexture(texture);

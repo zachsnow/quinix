@@ -483,35 +483,61 @@ export class QFSImage {
   }
 
   /**
-   * Find entry in root directory by name (convenience method)
+   * Find entry in root directory by name (convenience method).
+   * The returned index is the global slot index across the root directory's sector chain.
    */
   findDirEntry(name: string): { index: number; entry: DirEntry } | null {
     const sb = this.getSuperblock();
     const found = this.findInDirectory(sb.rootSector, name);
     if (found) {
-      return { index: found.slotIndex, entry: found.entry };
+      return { index: this.globalSlotIndex(sb.rootSector, found.sector, found.slotIndex), entry: found.entry };
     }
     return null;
   }
 
   /**
-   * Find free slot in root directory (convenience method)
+   * Find free slot in root directory, extending the directory if needed (convenience method).
+   * Returns the global slot index across the root directory's sector chain.
    */
   findFreeDirEntry(): number | null {
     const sb = this.getSuperblock();
     const slot = this.findFreeSlot(sb.rootSector);
-    return slot ? slot.slotIndex : null;
+    if (slot === null) {
+      return null;
+    }
+    return this.globalSlotIndex(sb.rootSector, slot.sector, slot.slotIndex);
   }
 
   /**
-   * Set entry in root directory (convenience method)
+   * Set entry in root directory by global slot index (convenience method).
+   * Follows the root directory's FAT chain to locate the sector.
    */
   setDirEntry(index: number, entry: DirEntry): void {
     const sb = this.getSuperblock();
-    // For simple cases, assume index maps directly to root sector
-    const sector = sb.rootSector + Math.floor(index / DIRENT_PER_SECTOR);
-    const slotIndex = index % DIRENT_PER_SECTOR;
-    this.writeDirEntryAt(sector, slotIndex, entry);
+    let sector = sb.rootSector;
+    for (let i = 0; i < Math.floor(index / DIRENT_PER_SECTOR); i++) {
+      sector = this.getFATEntry(sector);
+      if (sector === FAT_END_OF_CHAIN || sector === FAT_FREE || sector === 0) {
+        throw new Error(`directory slot ${index} out of range`);
+      }
+    }
+    this.writeDirEntryAt(sector, index % DIRENT_PER_SECTOR, entry);
+  }
+
+  /**
+   * Convert a (sector, slot) pair to a global slot index within a directory chain.
+   */
+  private globalSlotIndex(dirSector: number, targetSector: number, slotIndex: number): number {
+    let sector = dirSector;
+    let position = 0;
+    while (sector !== targetSector) {
+      sector = this.getFATEntry(sector);
+      if (sector === FAT_END_OF_CHAIN || sector === FAT_FREE || sector === 0) {
+        throw new Error(`sector ${targetSector} is not in directory chain`);
+      }
+      position++;
+    }
+    return position * DIRENT_PER_SECTOR + slotIndex;
   }
 
   /**

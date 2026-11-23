@@ -6,6 +6,7 @@ import {
 } from "@/lib/util";
 import { BufferedPeripheral } from "@/vm/peripherals";
 import type { DisplayRenderer } from "@/vm/peripherals";
+import { argbToRgbaBytes } from "./pixels";
 
 /**
  * A peripheral to write to a DOM element.
@@ -20,8 +21,6 @@ class BrowserOutputPeripheral extends BufferedPeripheral {
 
   protected async onWrite(data: number[]): Promise<void> {
     await release();
-
-    console.log(data);
 
     const s = codePointsToString(data);
     const outputElement = document.querySelector(this.outputSelector);
@@ -127,7 +126,7 @@ class BrowserInputPeripheral extends BufferedPeripheral {
 
 /**
  * Creates a DisplayRenderer that draws to an HTML canvas.
- * Pixels are in RGBA format matching canvas ImageData.
+ * Framebuffer pixels are 0xAARRGGBB, matching the SDL and file renderers.
  */
 function createCanvasRenderer(canvas: HTMLCanvasElement): DisplayRenderer {
   const ctx = canvas.getContext("2d");
@@ -144,13 +143,7 @@ function createCanvasRenderer(canvas: HTMLCanvasElement): DisplayRenderer {
 
     const imageData = ctx.createImageData(width, height);
 
-    for (let i = 0; i < pixels.length; i++) {
-      const pixel = pixels[i];
-      imageData.data[i * 4 + 0] = pixel & 0xff;          // R
-      imageData.data[i * 4 + 1] = (pixel >> 8) & 0xff;   // G
-      imageData.data[i * 4 + 2] = (pixel >> 16) & 0xff;  // B
-      imageData.data[i * 4 + 3] = (pixel >> 24) & 0xff;  // A
-    }
+    argbToRgbaBytes(pixels, imageData.data);
 
     ctx.putImageData(imageData, 0, 0);
   };
