@@ -27,7 +27,7 @@ function floatToInt(f: number): number {
   return floatIntView[0];
 }
 
-type Registers = number[];
+type Registers = Uint32Array;
 
 /**
  * Records statistics about a running VM.
@@ -77,9 +77,7 @@ class State {
   public faulting: boolean = false;
 
   constructor() {
-    this.registers = new Array<number>(Register.REGISTER_COUNT).fill(
-      0x00000000
-    );
+    this.registers = new Uint32Array(Register.REGISTER_COUNT);
   }
 
   public reset() {
@@ -93,7 +91,7 @@ class State {
     const display = (r: Register, value: number) => {
       return `${Register.toString(r)}: ${Immediate.toString(value, 2)}`;
     };
-    const genericRegisters = this.registers
+    const genericRegisters = Array.from(this.registers)
       .map((value, r) => {
         if (r < count || Compiler.ReservedRegisters.indexOf(r) !== -1) {
           return display(r, value);
@@ -908,17 +906,22 @@ class VM {
     const memorySize = this.memorySize;
     const verbose = log.isVerbose;
 
-    const maxCycles = this.maxCycles;
+    // Instructions retired this step; added to `stats.cycles` on exit.
     let stepCycles = 0;
+    const remainingCycles = this.maxCycles !== undefined
+      ? this.maxCycles - this.stats.cycles
+      : Infinity;
+    const stepLimit = Math.min(cycles ?? Infinity, remainingCycles);
 
     // Cache whether we have breakpoints/watchpoints to avoid checks when empty
     const hasBreakpoints = Object.keys(this.breakpointAddresses).length > 0;
     const hasWatchpoints = this.watchpoints.length > 0;
 
-    while (true) {
+    // All exits from the loop `break execution` so that cycles are synced.
+    let result: VMStepResult = "continue";
+    execution: while (true) {
       // Fetch the instruction.
       let virtualIp = registers[Register.IP];
-
 
       // Check breakpoints only if any are set
       if (
@@ -926,7 +929,7 @@ class VM {
         this.breakpointAddresses[virtualIp]?.type === "execute" &&
         !this.debugger
       ) {
-        return "break";
+        result = "break"; break execution;
       }
 
       // Translate the virtual address to a physical address.
@@ -938,7 +941,7 @@ class VM {
             virtualIp
           )} not executable fetching instruction`
         );
-        return "continue";
+        break execution;
       }
 
       // The physical address must fit within the constraints of "physical" memory.
@@ -949,7 +952,7 @@ class VM {
             physicalIp
           )} out of bounds fetching instruction`
         );
-        return "continue";
+        break execution;
       }
 
       // Fetch and decode instruction inline (avoid object allocation)
@@ -962,7 +965,7 @@ class VM {
           FaultReason.INVALID_INSTRUCTION,
           `${Address.toString(virtualIp)}: invalid instruction: ${Immediate.toString(encoded)}`
         );
-        return "continue";
+        break execution;
       }
 
       // Inline decode - extract register fields directly
@@ -979,12 +982,12 @@ class VM {
 
       switch (operation) {
         case Operation.HALT:
-          return "halt";
+          result = "halt"; break execution;
 
         case Operation.WAIT:
           // IP is left pointing at `wait`; `execute` advances it and
           // enters the waiting state.
-          return "wait";
+          result = "wait"; break execution;
 
         case Operation.INT: {
           const interrupt = registers[sr0];
@@ -993,7 +996,7 @@ class VM {
             // Interrupt return always continues execution (the scheduler may have
             // switched to a different task). Regular interrupts continue to execute
             // the handler.
-            return "continue";
+            break execution;
           }
           break;
         }
@@ -1007,7 +1010,7 @@ class VM {
             this.breakpointAddresses[virtualAddress]?.type === "read" &&
             !this.debugger
           ) {
-            return "break";
+            result = "break"; break execution;
           }
 
           const physicalAddress = mmu.translate(
@@ -1021,7 +1024,7 @@ class VM {
                 virtualAddress
               )} invalid mapping reading`
             );
-            return "continue";
+            break execution;
           }
 
           if (physicalAddress >= memorySize) {
@@ -1031,7 +1034,7 @@ class VM {
                 physicalAddress
               )} out of bounds reading`
             );
-            return "continue";
+            break execution;
           }
 
           const value = memory[physicalAddress];
@@ -1052,7 +1055,7 @@ class VM {
             this.breakpointAddresses[virtualAddress]?.type === "write" &&
             !this.debugger
           ) {
-            return "break";
+            result = "break"; break execution;
           }
 
           const physicalAddress = mmu.translate(
@@ -1066,7 +1069,7 @@ class VM {
                 virtualAddress
               )} invalid mapping writing at IP=${Address.toString(virtualIp)}`
             );
-            return "continue";
+            break execution;
           }
 
           if (physicalAddress >= memorySize) {
@@ -1076,7 +1079,7 @@ class VM {
                 physicalAddress
               )} out of bounds writing`
             );
-            return "continue";
+            break execution;
           }
 
           const oldValue = memory[physicalAddress];
@@ -1118,7 +1121,7 @@ class VM {
                 virtualAddress
               )} invalid mapping`
             );
-            return "continue";
+            break execution;
           }
 
           if (physicalAddress >= memorySize) {
@@ -1126,7 +1129,7 @@ class VM {
               FaultReason.OUT_OF_BOUNDS,
               `memory fault: ${Address.toString(physicalAddress)} out of bounds`
             );
-            return "continue";
+            break execution;
           }
 
           const constValue = memory[physicalAddress];
@@ -1330,28 +1333,31 @@ class VM {
 
         default:
           this.fault(FaultReason.UNIMPLEMENTED_INSTRUCTION, `unimplemented instruction: ${operation}`);
-          return "continue";
+          break execution;
       }
 
       // Advance.
       registers[Register.IP] += ipOffset;
 
-      // Check if we have stepped the requested number of times;
-      // there's a machine limit and a per-step limit; don't bother
-      // if we are already stopped.
-      this.stats.cycles++;
+      // Check if we have stepped the requested number of times; `stepLimit`
+      // folds the per-step limit and the machine total limit into a single
+      // comparison.
       stepCycles++;
+      if (stepCycles >= stepLimit) {
+        // Machine total limit.
+        if (stepCycles >= remainingCycles) {
+          this.stats.cycles += stepCycles;
+          this.critical(`exceeded max cycles ${this.maxCycles}`);
+        }
 
-      // Machine total limit.
-      if (maxCycles !== undefined && this.stats.cycles >= maxCycles) {
-        this.critical(`exceeded max cycles ${this.maxCycles}`);
-      }
-
-      // Per-step limit; release so that peripherals can run.
-      if (cycles !== undefined && stepCycles >= cycles) {
-        return "continue";
+        // Per-step limit; release so that peripherals can run.
+        break execution;
       }
     }
+
+    // Cycles are counted locally and synced once per step.
+    this.stats.cycles += stepCycles;
+    return result;
   }
 }
 
