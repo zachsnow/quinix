@@ -87,7 +87,7 @@ function main(): byte {
 
 Types: `byte`, `int`, `float`, `bool`, pointers (`*T`), arrays (`T[]`, `T[n]`), structs, function types, generics (`<T>`)
 
-Keywords: `function`, `var`, `global`, `struct`, `type`, `namespace`, `using`, `if`, `else`, `while`, `for`, `return`, `break`, `unsafe`, `new`, `delete`, `len`, `capacity`, `sizeof`
+Keywords: `function`, `var`, `global`, `struct`, `type`, `namespace`, `using`, `if`, `else`, `while`, `for`, `return`, `break`, `unsafe`, `new`, `delete`, `len`, `cap`, `sizeof`
 
 ## Parser Generation
 
