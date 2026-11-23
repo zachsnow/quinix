@@ -33,6 +33,7 @@ data @kernel_interrupt_sp 0x1FF00
   ; Switch to kernel interrupt stack (before any stack operations!)
   constant r63 @kernel_interrupt_sp
   load r63 r63
+  constant r62 0x1          ; Restore ONE; user code may have changed it.
   ; Now call the actual QLL syscall handler
   constant r0 @_syscall_return
   constant r1 @global::kernel::syscall::_syscall_interrupt
@@ -47,6 +48,7 @@ data @kernel_interrupt_sp 0x1FF00
 @global::kernel::support::timer_trampoline:
   constant r63 @kernel_interrupt_sp
   load r63 r63
+  constant r62 0x1          ; Restore ONE; user code may have changed it.
   constant r0 @_timer_return
   constant r1 @global::kernel::scheduler::_timer_interrupt
   jmp r1
@@ -58,6 +60,7 @@ data @kernel_interrupt_sp 0x1FF00
 @global::kernel::support::error_trampoline:
   constant r63 @kernel_interrupt_sp
   load r63 r63
+  constant r62 0x1          ; Restore ONE; user code may have changed it.
   constant r0 @_error_return
   constant r1 @global::kernel::process::_error_interrupt
   jmp r1

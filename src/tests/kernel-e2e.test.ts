@@ -43,8 +43,9 @@ function filesIn(dir: string, ext: string): string[] {
 
 const userCache = new Map<string, Uint32Array>();
 
-function compileUser(source: string): Uint32Array {
-  const cached = userCache.get(source);
+function compileUser(source: string, asm: string = ''): Uint32Array {
+  const key = source + '\0' + asm;
+  const cached = userCache.get(key);
   if (cached) {
     return cached;
   }
@@ -58,13 +59,16 @@ function compileUser(source: string): Uint32Array {
   }
   const qasmFiles = filesIn(path.join(ROOT_DIR, 'user'), '.qasm');
   const entry = qasmFiles.map((f) => AssemblyProgram.parse(fs.readFileSync(f, 'utf-8'), f));
+  if (asm) {
+    entry.push(AssemblyProgram.parse(asm, 'test.qasm'));
+  }
   const combined = AssemblyProgram.concat([...entry, program.compile('test')]);
   const [asmMessages, binary] = combined.assemble();
   if (!binary) {
     throw new Error(`assemble error:\n${asmMessages}`);
   }
   const encoded = binary.encode();
-  userCache.set(source, encoded);
+  userCache.set(key, encoded);
   return encoded;
 }
 
@@ -187,8 +191,8 @@ class Disk {
     return this.addWords(p, words, bytes.length, DIRENT_USED);
   }
 
-  public addProgram(p: string, source: string): this {
-    const binary = compileUser(source);
+  public addProgram(p: string, source: string, asm: string = ''): this {
+    const binary = compileUser(source, asm);
     return this.addWords(p, binary, binary.length * 4, DIRENT_USED | DIRENT_EXECUTABLE);
   }
 
@@ -530,6 +534,37 @@ describe('Kernel: end-to-end', () => {
     const run = await runKernel(disk, ['run /bin/parent']);
     expectAllPass(run.output, ['spawn', 'spawn-missing', 'parent-interleaved']);
     expect(run.output).toContain('child done: xyz');
+  });
+
+  test('syscalls work even if the user program clobbers r62', async () => {
+    // Writes a slice via the WRITE syscall with r62 (QLL's "one") set to garbage.
+    const asm = `
+@global::clobber_write:
+  mov r10 r0
+  load r2 r63
+  mov r11 r62
+  constant r62 0x7
+  constant r0 0x2
+  constant r1 0x1
+  constant r4 0x80
+  int r4
+  mov r62 r11
+  jmp r10
+`;
+    const source = `
+function clobber_write(s: * string): void;
+function main(): byte {
+  var s: string = "clobbered ok\\n";
+  clobber_write(&s);
+  lib::print("after\\n");
+  return 0;
+}
+`;
+    const disk = baseDisk().addProgram('/bin/clobber', source, asm);
+    const run = await runKernel(disk, ['run /bin/clobber']);
+    expect(run.output).toContain('clobbered ok');
+    expect(run.output).toContain('after');
+    expect(run.output).toContain('Goodbye.');
   });
 
   test('verbose on/off/toggle', async () => {
