@@ -264,7 +264,7 @@ class GlobalDeclaration extends BaseValueDeclaration {
 
     const expressionContext = context.recordReferences();
     const type = this.expression.typecheck(expressionContext, this.type);
-    if (!type.isConvertibleTo(this.type)) {
+    if (!type.isAssignableTo(this.type)) {
       this.error(context, `expected ${this.type}, actual ${type}`)
     }
 

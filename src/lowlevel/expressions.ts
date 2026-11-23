@@ -550,7 +550,7 @@ class ArrayLiteralExpression extends Expression {
 
     // Check the first expression.
     const initialElementType = expression.typecheck(context);
-    if (elementType && !elementType.isConvertibleTo(initialElementType)) {
+    if (elementType && !initialElementType.isAssignableTo(elementType)) {
       this.error(context, `expected ${elementType}, actual ${initialElementType}`);
     }
 
@@ -560,7 +560,7 @@ class ArrayLiteralExpression extends Expression {
     // Check the rest of the expressions.
     expressions.forEach((expression) => {
       const actualType = expression.typecheck(context);
-      if (!actualElementType.isConvertibleTo(actualType)) {
+      if (!actualType.isAssignableTo(actualElementType)) {
         this.error(context, `expected ${actualElementType}, actual ${actualType}`);
       }
     });
@@ -627,7 +627,7 @@ class ArrayRepeatExpression extends Expression {
 
     // Typecheck the value expression.
     const actualElementType = this.expression.typecheck(context, elementType);
-    if (elementType && !actualElementType.isConvertibleTo(elementType)) {
+    if (elementType && !actualElementType.isAssignableTo(elementType)) {
       this.error(context, `expected ${elementType}, actual ${actualElementType}`);
     }
 
@@ -706,7 +706,7 @@ class StructLiteralExpression extends Expression {
           return;
         }
         const type = member.expression.typecheck(context, structMember.type);
-        if (!type.isConvertibleTo(structMember.type)) {
+        if (!type.isAssignableTo(structMember.type)) {
           this.error(context, `member ${member.identifier} expected ${structMember.type}, actual ${type}`);
         }
       });
@@ -1073,11 +1073,26 @@ class NewArrayExpression extends Expression {
     // If we've given the expression an initializer, typecheck it. Pass the
     // type contextually so that we can easily allocate arrays.
     if (this.expression) {
-      const compareType = this.ellipsis ? this.elementType : this.type;
-      const type = this.expression.typecheck(context, compareType);
-
-      if (!type.isEqualTo(compareType)) {
-        this.error(context, `new array initializer expected ${compareType}, actual ${type}`);
+      if (this.ellipsis) {
+        const type = this.expression.typecheck(context, this.elementType);
+        if (!type.isEqualTo(this.elementType)) {
+          this.error(context, `new array initializer expected ${this.elementType}, actual ${type}`);
+        }
+      }
+      else {
+        // The initializer is copied element-wise, so it must be an array
+        // of the element type.
+        const type = this.expression.typecheck(context, this.type);
+        const cInitType = type.resolve();
+        if (!(cInitType instanceof ArrayType) || !cInitType.index().isEqualTo(this.elementType)) {
+          this.error(context, `new array initializer expected ${this.elementType}[N], actual ${type}`);
+        }
+        else {
+          const size = this.size.constant();
+          if (size !== undefined && size > cInitType.length) {
+            this.error(context, `new array initializer expected at least ${size} elements, actual ${cInitType.length}`);
+          }
+        }
       }
     }
 
@@ -1273,6 +1288,8 @@ class CastExpression extends Expression {
   private sliceToPointer: boolean = false;
   // Conversion type: 'itof' | 'ftoi' | null
   private floatConversion: 'itof' | 'ftoi' | null = null;
+  // Source type when this cast converts an array (or pointer to array) to a slice.
+  private sliceConversion?: Type;
 
   public constructor(
     private readonly type: Type,
@@ -1305,6 +1322,12 @@ class CastExpression extends Expression {
         this.warning(context, `unnecessary unsafe cast between ${this.type} and ${type}`);
       }
       return this.type.tag(['.unsafe']);
+    }
+
+    // We can safely cast an array (or pointer to array) to a slice.
+    if (Type.isSliceConversion(type, this.type)) {
+      this.sliceConversion = type;
+      return this.type;
     }
 
     // We can safely cast between integral and float types.
@@ -1351,7 +1374,10 @@ class CastExpression extends Expression {
   }
 
   public compile(compiler: Compiler, lvalue?: boolean): Register {
-    const r = this.expression.compile(compiler, lvalue);
+    let r = this.expression.compile(compiler, lvalue);
+    if (this.sliceConversion) {
+      r = compiler.emitConversion(r, this.sliceConversion, this.type);
+    }
     // If casting a slice to an integral, extract the data pointer (first word).
     if (this.sliceToPointer) {
       compiler.emit([
@@ -2053,7 +2079,7 @@ class CallExpression extends Expression {
 
         // Don't raise an error if we passed too many arguments here, we
         // already did above.
-        if (expectedType && !argumentType.isConvertibleTo(expectedType)) {
+        if (expectedType && !argumentType.isAssignableTo(expectedType)) {
           this.error(context, `expected ${expectedType}, actual ${argumentType}`);
         }
       });

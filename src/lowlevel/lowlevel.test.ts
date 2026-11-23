@@ -507,16 +507,16 @@ describe('QLLC typechecking', () => {
     // With slices, initializer can be smaller than cap (valid)
     // and initializer can be larger than cap (also valid, but truncates)
     // These tests are no longer applicable since byte[] is now a slice
-    test('heap allocate array, initializer too short - now valid with slices', () => {
+    test('heap allocate array, initializer too short', () => {
       return expect(errors(`
         function main(): byte {
           var ps: byte[] = new byte[3] = [1,2];
           return ps[0];
         }
-      `)).toEqual([]);
+      `)).toEqual(['new array initializer expected at least 3 elements, actual 2']);
     });
 
-    test('heap allocate array, initializer too long - now valid with slices', () => {
+    test('heap allocate array, initializer too long', () => {
       return expect(errors(`
         function main(): byte {
           var ps: byte[] = new byte[2] = [1,2,3];

@@ -141,7 +141,7 @@ class VarStatement extends Statement {
     // We allow conversion for easier use of literals.
     if (this.expression) {
       const actualType = this.expression.typecheck(context, this.type);
-      if (this.type && !actualType.isConvertibleTo(this.type)) {
+      if (this.type && !actualType.isAssignableTo(this.type)) {
         this.error(context, `expected ${this.type}, actual ${actualType}`);
       }
       else if (!this.type) {
@@ -241,7 +241,7 @@ class AssignmentStatement extends Statement {
     const actualType = this.expression.typecheck(context, expectedType);
 
     // Allow conversion.
-    if (!actualType.isConvertibleTo(expectedType)) {
+    if (!actualType.isAssignableTo(expectedType)) {
       this.error(context, `expected ${expectedType}, actual ${actualType}`);
     }
 
@@ -642,7 +642,7 @@ class ReturnStatement extends Statement {
     const storage = context.symbolTable.get('return').value;
     const returnType = this.expression ? this.expression.typecheck(context, storage.type) : Type.Void;
 
-    if (!returnType.isConvertibleTo(storage.type)) {
+    if (!returnType.isAssignableTo(storage.type)) {
       this.error(context, `expected ${storage.type}, actual ${returnType}`);
     }
 

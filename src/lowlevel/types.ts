@@ -65,6 +65,42 @@ abstract class Type extends Syntax {
   }
 
   /**
+   * Checks whether a value of this type can be assigned to (or passed as)
+   * a value of the given type. This is convertibility plus the implicit
+   * array-to-slice conversions `T[N] -> T[]` and `* T[N] -> T[]`, which are
+   * only allowed at the top level of an assignment, argument, return, or
+   * initializer (where the compiler emits the conversion).
+   *
+   * @param type the destination type.
+   */
+  public isAssignableTo(type: Type): boolean {
+    return this.isConvertibleTo(type) || Type.isSliceConversion(this, type);
+  }
+
+  /**
+   * Returns whether assigning a `source` value to a `destination` requires
+   * an implicit array-to-slice conversion.
+   *
+   * @param source the source type.
+   * @param destination the destination type.
+   */
+  public static isSliceConversion(source: Type, destination: Type): boolean {
+    const cDestination = destination.resolve();
+    if (!(cDestination instanceof SliceType)) {
+      return false;
+    }
+
+    let cSource = source.resolve();
+    if (cSource instanceof PointerType) {
+      cSource = cSource.dereference().resolve();
+    }
+    if (cSource instanceof ArrayType) {
+      return cSource.index().isConvertibleTo(cDestination.index());
+    }
+    return false;
+  }
+
+  /**
    * Resolves identifier types to their underlying scalar type.
    */
   public resolve(): Type {
@@ -876,14 +912,6 @@ class PointerType extends Type {
       return this.type.isUnifiableWith(type.type, nominal);
     }
 
-    // Pointers to arrays are convertible to slices: * T[N] → T[]
-    if (type instanceof SliceType) {
-      const deref = this.type.resolve();
-      if (deref instanceof ArrayType) {
-        return deref.index().isUnifiableWith(type.index(), nominal);
-      }
-    }
-
     return false;
   }
 
@@ -926,11 +954,6 @@ class ArrayType extends Type {
     // Arrays unify with arrays of same element type and length.
     if (type instanceof ArrayType) {
       return this.type.isUnifiableWith(type.type, nominal) && this.length === type.length;
-    }
-
-    // Arrays also unify with slices of the same element type (implicit conversion).
-    if (type instanceof SliceType) {
-      return this.type.isUnifiableWith(type.index(), nominal);
     }
 
     return false;

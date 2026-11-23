@@ -197,11 +197,15 @@ describe('Types', () => {
       expect(kindcheck('byte[1]').isEqualTo(kindcheck('byte[0]'))).toBe(false);
 
       expect(kindcheck('byte[]').isConvertibleTo(kindcheck('byte[1]'))).toBe(false);
-      expect(kindcheck('byte[1]').isConvertibleTo(kindcheck('byte[]'))).toBe(true);
+      // Array-to-slice is an assignment conversion, not type convertibility.
+      expect(kindcheck('byte[1]').isConvertibleTo(kindcheck('byte[]'))).toBe(false);
+      expect(kindcheck('byte[1]').isAssignableTo(kindcheck('byte[]'))).toBe(true);
+      expect(kindcheck('* byte[1]').isAssignableTo(kindcheck('byte[]'))).toBe(true);
+      expect(kindcheck('* byte[1]').isConvertibleTo(kindcheck('* byte[]'))).toBe(false);
       expect(kindcheck('byte[]').isConvertibleTo(kindcheck('byte[]'))).toBe(true);
 
       expect(kindcheck('byte[]').isEqualTo(kindcheck('byte[1]'))).toBe(false);
-      expect(kindcheck('byte[1]').isEqualTo(kindcheck('byte[]'))).toBe(true);
+      expect(kindcheck('byte[1]').isEqualTo(kindcheck('byte[]'))).toBe(false);
       expect(kindcheck('byte[]').isEqualTo(kindcheck('byte[]'))).toBe(true);
 
       expect(kindcheck('byte[]').isEqualTo(kindcheck('bool[]'))).toBe(false);
@@ -210,7 +214,7 @@ describe('Types', () => {
       expect(kindcheck('bool[]').isConvertibleTo(kindcheck('byte[]'))).toBe(true);
 
       // String literal (sized array) converts to string (slice)
-      expect(kindcheck('byte[5]').isConvertibleTo(kindcheck('string'))).toBe(true);
+      expect(kindcheck('byte[5]').isAssignableTo(kindcheck('string'))).toBe(true);
       expect(kindcheck('string').isConvertibleTo(kindcheck('byte[5]'))).toBe(false);
     });
 
