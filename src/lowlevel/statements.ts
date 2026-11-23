@@ -810,9 +810,8 @@ class DeleteStatement extends Statement {
         ).comment('load slice.pointer'),
       ]);
 
-      // Delete the heap memory
-      compiler.emitDelete(ptrReg, 'delete slice data');
-      compiler.deallocateRegister(ptrReg);
+      // Delete the heap memory; `emitDelete` consumes `ptrReg`.
+      compiler.deallocateRegister(compiler.emitDelete(ptrReg, 'delete slice data'));
 
       // Zero out the slice descriptor fields
       const zeroReg = compiler.allocateRegister();
@@ -835,8 +834,8 @@ class DeleteStatement extends Statement {
       compiler.deallocateRegister(dr);
     }
     else {
-      // For pointers and arrays, delete directly
-      compiler.emitDelete(dr);
+      // For pointers, delete directly; `emitDelete` consumes `dr`.
+      compiler.deallocateRegister(compiler.emitDelete(dr));
     }
   }
 

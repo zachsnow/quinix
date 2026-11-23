@@ -39,6 +39,10 @@ class RegisterAllocator {
     return Array.from(this.allocatedCallerSave);
   }
 
+  public get allocated(): Register[] {
+    return [...this.allocatedCallerSave, ...this.allocatedCalleeSave];
+  }
+
   /**
    * Allocates and returns a fresh register. For now we'll prefer to allocate
    * out of the caller-save registers.
@@ -1220,6 +1224,9 @@ class FunctionCompiler extends StorageCompiler {
   }
 
   public compile(reference?: Reference): Directive[] {
+    if (this.registers.allocated.length) {
+      throw new InternalError(`${this.prefix}: leaked registers ${this.registers.allocated.join(', ')}`);
+    }
     return [
       new LabelDirective(reference || new Reference(this.prefix)),
       ...this.prologue(),

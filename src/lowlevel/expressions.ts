@@ -1576,6 +1576,7 @@ class BinaryExpression extends Expression {
           new ConstantDirective(r, new ReferenceConstant(endRef)),
           new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, testReg, r)),
         ]);
+        compiler.deallocateRegister(r);
 
         if (testReg !== lr) {
           compiler.deallocateRegister(testReg);
@@ -1620,6 +1621,7 @@ class BinaryExpression extends Expression {
           new ConstantDirective(r, new ReferenceConstant(endRef)),
           new InstructionDirective(Instruction.createOperation(Operation.JNZ, undefined, testReg, r)),
         ]);
+        compiler.deallocateRegister(r);
 
         if (testReg !== lr) {
           compiler.deallocateRegister(testReg);
