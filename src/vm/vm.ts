@@ -740,14 +740,14 @@ class VM {
 
   private interruptStore(): void {
     const base = this.INTERRUPT_TABLE_REGISTERS_ADDR;
-    for (let i = 0; i < this.state.registers.length; i++) {
+    for (let i = 0; i < Register.REGISTER_COUNT; i++) {
       this.memory[base + i] = this.state.registers[i];
     }
   }
 
   private interruptRestore(): void {
     const base = this.INTERRUPT_TABLE_REGISTERS_ADDR;
-    for (let i = 0; i < this.state.registers.length; i++) {
+    for (let i = 0; i < Register.REGISTER_COUNT; i++) {
       this.state.registers[i] = this.memory[base + i];
       this.memory[base + i] = 0;
     }
@@ -972,6 +972,17 @@ class VM {
       const dr = (encoded >>> 16) & 0xff;
       const sr0 = (encoded >>> 8) & 0xff;
       const sr1 = encoded & 0xff;
+
+      // Register fields are 8 bits but only r0-r63 and ip (64) exist. Adding
+      // 63 maps valid indices 0-64 to 63-127 and invalid indices 65-255 to
+      // 128-318, so a single mask test of bits 7-8 checks all three fields.
+      if (((dr + 63) | (sr0 + 63) | (sr1 + 63)) & 0x180) {
+        this.fault(
+          FaultReason.INVALID_INSTRUCTION,
+          `${Address.toString(virtualIp)}: invalid register in instruction: ${Immediate.toString(encoded)}`
+        );
+        break execution;
+      }
 
       if (verbose) {
         log.debug(`${state}: ${Immediate.toString(encoded)}: op=${operation} dr=${dr} sr0=${sr0} sr1=${sr1}`);
