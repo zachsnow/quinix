@@ -14,7 +14,7 @@ function main(): byte {
   // Fill with red
   var size = width * height;
   for (var i: byte = 0; i < size; i = i + 1) {
-    fb[unsafe i] = 0xFF0000FF;  // RGBA red
+    fb[unsafe i] = 0xFFFF0000;  // opaque red (0xAARRGGBB)
   }
 
   // Flip
