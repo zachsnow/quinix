@@ -85,7 +85,7 @@ of the operating system:
 ```bash
 bun run qllc -o file.qasm file.qll
 bun run qasm -o file.qbin file.qasm
-bun run qvn file.qbin
+bun run qvm file.qbin
 ```
 
 Or use the combined runner:

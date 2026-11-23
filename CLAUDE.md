@@ -66,7 +66,7 @@ jnz r3 @loop
 halt
 ```
 
-Instructions include: `halt`, `int`, `load`, `store`, `mov`, `constant`, `add`, `sub`, `mul`, `div`, `mod`, `and`, `or`, `not`, `shl`, `shr`, `eq`, `neq`, `lt`, `gt`, `jmp`, `jz`, `jnz`, `nop`, `wait`, `rjmp`, `rjz`, `rjnz`.
+Instructions include: `halt`, `int`, `load`, `store`, `mov`, `constant`, `add`, `sub`, `mul`, `div`, `mod`, `and`, `or`, `not`, `shl`, `shr`, `eq`, `neq`, `lt`, `gt`, `jmp`, `jz`, `jnz`, `nop`, `wait`, `rjmp`, `rjz`, `rjnz`, signed ops (`slt`, `sgt`, `sdiv`, `smod`, `sar`), and float ops (`fadd`, `fsub`, `fmul`, `fdiv`, `feq`, `flt`, `fgt`, `itof`, `utof`, `ftoi`).
 
 Registers: `r0`-`r63`, `ip`
 
@@ -76,7 +76,7 @@ Registers: `r0`-`r63`, `ip`
 // C-like syntax
 function main(): byte {
   var buffer: byte[0x100];
-  std::console::print('Say something! ');
+  std::console::print("Say something! ");
   if (!std::console::input(buffer)) {
     return -1;
   }
@@ -85,7 +85,7 @@ function main(): byte {
 }
 ```
 
-Types: `byte`, `bool`, pointers (`*T`), arrays (`T[]`, `T[n]`), structs, function types, generics (`<T>`)
+Types: `byte`, `int`, `float`, `bool`, pointers (`*T`), arrays (`T[]`, `T[n]`), structs, function types, generics (`<T>`)
 
 Keywords: `function`, `var`, `global`, `struct`, `type`, `namespace`, `using`, `if`, `else`, `while`, `for`, `return`, `break`, `unsafe`, `new`, `delete`, `len`, `capacity`, `sizeof`
 
