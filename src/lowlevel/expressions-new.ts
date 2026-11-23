@@ -101,6 +101,15 @@ class NewExpression extends Expression {
     ]);
     const dr = compiler.emitNew(sr);
 
+    // If allocation failed, skip initialization and return null.
+    const endRef = compiler.generateReference('new_end');
+    const endR = compiler.allocateRegister();
+    compiler.emit([
+      new ConstantDirective(endR, new ReferenceConstant(endRef)),
+      new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, dr, endR)).comment('allocation failed'),
+    ]);
+    compiler.deallocateRegister(endR);
+
     // Initialize storage; now `dr` is a pointer to our new memory.
     let er;
     let isZero = false;
@@ -138,6 +147,10 @@ class NewExpression extends Expression {
     }
 
     compiler.deallocateRegister(er);
+
+    compiler.emit([
+      new LabelDirective(endRef),
+    ]);
 
     return dr;
   }
