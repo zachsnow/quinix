@@ -645,6 +645,14 @@ class ReturnStatement extends Statement {
     if (!returnType.isAssignableTo(storage.type)) {
       this.error(context, `expected ${storage.type}, actual ${returnType}`);
     }
+    else if (this.expression && Type.isSliceConversion(returnType, storage.type) && returnType.resolve() instanceof ArrayType) {
+      // Returning an array as a slice: the array must outlive the function.
+      // Constant literals are placed in static storage; anything else in the
+      // frame would dangle.
+      if (!this.expression.makeStatic()) {
+        this.error(context, `returning ${this.expression} as ${storage.type} would reference temporary storage`);
+      }
+    }
 
     this.returnType = storage.type;
   }

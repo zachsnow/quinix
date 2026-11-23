@@ -109,6 +109,15 @@ abstract class Expression extends Syntax {
   public constant(): Immediate | undefined {
     return;
   }
+
+  /**
+   * Requests that this expression's value live in static storage, because a
+   * reference to it escapes (e.g. a literal returned as a slice). Returns
+   * `false` if the expression is known to live in temporary (frame) storage.
+   */
+  public makeStatic(): boolean {
+    return true;
+  }
 }
 writeOnce(Expression, 'concreteType');
 
@@ -231,6 +240,10 @@ class IdentifierExpression extends Expression {
 
   public get assignable() {
     return true;
+  }
+
+  public makeStatic(): boolean {
+    return this.storage !== 'local' && this.storage !== 'parameter';
   }
 
   public toString() {
@@ -369,7 +382,50 @@ type LiteralExpression = {
   expression?: Expression;
 }
 
-function compileLiteralExpressions(hint: string, compiler: Compiler, literalExpressions: readonly LiteralExpression[]): Register {
+/**
+ * Returns the words of the given literal expressions if they are all
+ * single-word compile-time constants, and `undefined` otherwise.
+ */
+function constantLiteralWords(literalExpressions: readonly LiteralExpression[]): number[] | undefined {
+  const words: number[] = [];
+  for (const literalExpression of literalExpressions) {
+    if (literalExpression.type.size !== 1) {
+      return;
+    }
+    if (!literalExpression.expression) {
+      words.push(0);
+      continue;
+    }
+    const constant = literalExpression.expression.constant();
+    if (constant === undefined) {
+      return;
+    }
+    words.push(constant);
+  }
+  return words;
+}
+
+/**
+ * Compiles literal expressions (string, array, struct literals). Constant literals
+ * are emitted as static data; unless `isStatic` is set, the data is then copied into
+ * fresh temporary storage so that each evaluation yields an independent value.
+ * When `isStatic` is set (the literal escapes, e.g. it is returned as a slice) the
+ * address of the static data itself is returned.
+ */
+function compileLiteralExpressions(hint: string, compiler: Compiler, literalExpressions: readonly LiteralExpression[], isStatic: boolean = false): Register {
+  const words = constantLiteralWords(literalExpressions);
+  if (words !== undefined && (isStatic || !(compiler instanceof StorageCompiler))) {
+    const r = compiler.allocateRegister();
+    const reference = compiler.emitStaticData(words, hint);
+    compiler.emit([
+      new ConstantDirective(r, new ReferenceConstant(reference)).comment(`${hint} data`),
+    ]);
+    return r;
+  }
+  if (isStatic) {
+    throw new InternalError(`expected constant ${hint}`);
+  }
+
   // We can only compile non-integral literals when our compiler supports storage.
   if (!(compiler instanceof StorageCompiler)) {
     throw new InternalError(`expected storage when compiling literal expression`);
@@ -389,6 +445,21 @@ function compileLiteralExpressions(hint: string, compiler: Compiler, literalExpr
 
   compiler.emitIdentifier(identifier, 'local', r, false);
   compiler.emitMove(ri, r, 'initialize destination pointer');
+
+  // Constant literals are copied from static data.
+  if (words !== undefined) {
+    if (words.length) {
+      const sr = compiler.allocateRegister();
+      const reference = compiler.emitStaticData(words, hint);
+      compiler.emit([
+        new ConstantDirective(sr, new ReferenceConstant(reference)).comment(`${hint} data`),
+      ]);
+      compiler.emitStaticCopy(ri, sr, words.length, `copy ${hint}`);
+      compiler.deallocateRegister(sr);
+    }
+    compiler.deallocateRegister(ri);
+    return r;
+  }
 
   // Evaluate each value (if there is one) and store it in the data.
   literalExpressions.forEach((literalExpression, i) => {
@@ -492,7 +563,14 @@ class StringLiteralExpression extends Expression {
         type: Type.Byte,
       };
     });
-    return compileLiteralExpressions('string_literal', compiler, expressions);
+    return compileLiteralExpressions('string_literal', compiler, expressions, this.isStatic);
+  }
+
+  private isStatic: boolean = false;
+
+  public makeStatic(): boolean {
+    this.isStatic = true;
+    return true;
   }
 
   public get length(): number {
@@ -576,7 +654,14 @@ class ArrayLiteralExpression extends Expression {
         type,
       }
     });
-    return compileLiteralExpressions('array_literal', compiler, expressions);
+    return compileLiteralExpressions('array_literal', compiler, expressions, this.isStatic);
+  }
+
+  private isStatic: boolean = false;
+
+  public makeStatic(): boolean {
+    this.isStatic = this.expressions.every((e) => e.constant() !== undefined) && (this.concreteType as ArrayType).index().size === 1;
+    return this.isStatic;
   }
 
   public toString() {
@@ -644,7 +729,14 @@ class ArrayRepeatExpression extends Expression {
         type: elementType,
       });
     }
-    return compileLiteralExpressions('array_repeat', compiler, expressions);
+    return compileLiteralExpressions('array_repeat', compiler, expressions, this.isStatic);
+  }
+
+  private isStatic: boolean = false;
+
+  public makeStatic(): boolean {
+    this.isStatic = this.expression.constant() !== undefined && (this.concreteType as ArrayType).index().size === 1;
+    return this.isStatic;
   }
 
   public toString() {
@@ -2799,6 +2891,12 @@ class ConditionalExpression extends Expression {
     compiler.deallocateRegister(er);
 
     return cr;
+  }
+
+  public makeStatic(): boolean {
+    const ifStatic = this.ifExpression.makeStatic();
+    const elseStatic = this.elseExpression.makeStatic();
+    return ifStatic && elseStatic;
   }
 
   public toString() {

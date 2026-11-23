@@ -156,6 +156,7 @@ class Compiler {
 
   public readonly registers: RegisterAllocator = new RegisterAllocator();
   private directives: Directive[] = [];
+  private staticData: Directive[] = [];
 
   /**
    * For break statements; currently we don't have "named" breaks.
@@ -263,11 +264,43 @@ class Compiler {
   }
 
   /**
-   * Compile the emitted block under the given reference.
+   * Emits the given words as static (read/write) data, returning a reference
+   * to the data. Static data is placed after the compiled code.
+   *
+   * @param values the words of data.
+   * @param hint a hint to include in the generated label.
+   */
+  public emitStaticData(values: number[], hint?: string): Reference {
+    const reference = this.generateReference(hint);
+    this.staticData.push(new DataDirective(reference, new ImmediatesData(values)));
+    return reference;
+  }
+
+  /**
+   * Returns the emitted code directives.
+   */
+  public compileCode(): Directive[] {
+    return [
+      ...this.directives,
+    ];
+  }
+
+  /**
+   * Returns the emitted static data directives.
+   */
+  public compileStaticData(): Directive[] {
+    return [
+      ...this.staticData,
+    ];
+  }
+
+  /**
+   * Compile the emitted block.
    */
   public compile(): Directive[] {
     return [
-      ...this.directives,
+      ...this.compileCode(),
+      ...this.compileStaticData(),
     ];
   }
 
@@ -1016,14 +1049,11 @@ class GlobalCompiler extends StorageCompiler {
   }
 
   public compileData(): Directive[] {
+    const directives = this.compileStaticData();
     if (this.temporaryStorage) {
-      return [new DataDirective(this.temporaryReference, new ImmediatesData(new Array(this.temporaryStorage).fill(0)))];
+      directives.push(new DataDirective(this.temporaryReference, new ImmediatesData(new Array(this.temporaryStorage).fill(0))));
     }
-    return [];
-  }
-
-  public compileCode(): Directive[] {
-    return super.compile();
+    return directives;
   }
 
   public compile(): Directive[] {
@@ -1255,8 +1285,9 @@ class FunctionCompiler extends StorageCompiler {
     return [
       new LabelDirective(reference || new Reference(this.prefix)),
       ...this.prologue(),
-      ...super.compile(),
+      ...this.compileCode(),
       ...this.epilogue(),
+      ...this.compileStaticData(),
     ];
   }
 }
