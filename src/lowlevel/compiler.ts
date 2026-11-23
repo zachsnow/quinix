@@ -858,6 +858,70 @@ class Compiler {
   }
 
   /**
+   * Returns a register whose value is non-zero exactly when the value of the
+   * given type held in `r` is truthy. Single-word values are tested directly;
+   * slices (whose rvalue is the descriptor address) are tested by their data
+   * pointer, which is loaded into a fresh register. Release the result with
+   * `releaseTruthTest`.
+   *
+   * @param r the register holding the value.
+   * @param type the type of the value.
+   */
+  public emitTruthTest(r: Register, type: Type): Register {
+    if (!(type.resolve() instanceof SliceType)) {
+      return r;
+    }
+    const tr = this.allocateRegister();
+    this.emit([
+      new InstructionDirective(Instruction.createOperation(Operation.LOAD, tr, r)).comment('slice pointer for boolean test'),
+    ]);
+    return tr;
+  }
+
+  /**
+   * Releases a register returned by `emitTruthTest`.
+   */
+  public releaseTruthTest(tr: Register, r: Register): void {
+    if (tr !== r) {
+      this.deallocateRegister(tr);
+    }
+  }
+
+  /**
+   * Emits a jump to `target` when the value of the given type in `r` is
+   * falsy (`JZ`) or truthy (`JNZ`). Does not deallocate `r`.
+   *
+   * @param operation `Operation.JZ` or `Operation.JNZ`.
+   * @param r the register holding the value.
+   * @param type the type of the value.
+   * @param target the reference to jump to.
+   */
+  public emitBranch(operation: Operation.JZ | Operation.JNZ, r: Register, type: Type, target: Reference): void {
+    const tr = this.emitTruthTest(r, type);
+    const jr = this.allocateRegister();
+    this.emit([
+      new ConstantDirective(jr, new ReferenceConstant(target)),
+      new InstructionDirective(Instruction.createOperation(operation, undefined, tr, jr)),
+    ]);
+    this.deallocateRegister(jr);
+    this.releaseTruthTest(tr, r);
+  }
+
+  /**
+   * Emits an unconditional jump to `target`.
+   *
+   * @param target the reference to jump to.
+   */
+  public emitJump(target: Reference): void {
+    const jr = this.allocateRegister();
+    this.emit([
+      new ConstantDirective(jr, new ReferenceConstant(target)),
+      new InstructionDirective(Instruction.createOperation(Operation.JMP, undefined, jr)),
+    ]);
+    this.deallocateRegister(jr);
+  }
+
+  /**
    * Emits a check that `lr <= hr` (unsigned), halting with a bounds error
    * otherwise. Used for slice expressions `a[lo:hi]`.
    *

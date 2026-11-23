@@ -527,7 +527,7 @@ class FunctionDeclaration extends BaseValueDeclaration {
     });
 
     // If we return a non-integral, we instead pass a pointer to the place to write the return value.
-    if (!this.returnType.integral && !this.returnType.isFloat && !this.returnType.isConvertibleTo(Type.Void)) {
+    if (this.returnType.returnsByPointer) {
       parameters.unshift({
         identifier: '$return',
         size: 1,

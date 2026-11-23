@@ -1,7 +1,7 @@
 import { InternalError, Syntax, writeOnce } from '@/lib/util';
 import { logger } from '@/lib/logger';
 import {
-  ConstantDirective, ReferenceConstant,
+  ConstantDirective,
   InstructionDirective,
   LabelDirective,
 
@@ -371,46 +371,19 @@ class IfStatement extends Statement {
   }
 
   public compile(compiler: Compiler): void {
-    // Evaluate condition.
-    const condType = this.condition.concreteType.resolve();
-    const cr = this.condition.compile(compiler);
-
-    // For slices, extract the pointer for the boolean test.
-    let testReg = cr;
-    if (condType instanceof SliceType) {
-      testReg = compiler.allocateRegister();
-      compiler.emit([
-        new InstructionDirective(Instruction.createOperation(Operation.LOAD, testReg, cr)).comment('slice pointer for if test'),
-      ]);
-    }
-
     const elseRef = compiler.generateReference('else');
     const endRef = compiler.generateReference('if_end');
 
-    // If the condition is false (0), jump to the else branch.
-    let r = compiler.allocateRegister();
-    compiler.emit([
-      new ConstantDirective(r, new ReferenceConstant(elseRef)),
-      new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, testReg, r))
-    ]);
-
-    // Release the condition and jump registers before compiling the branches.
-    compiler.deallocateRegister(r);
-    if (testReg !== cr) {
-      compiler.deallocateRegister(testReg);
-    }
+    // Evaluate the condition; if the condition is false (0), jump to the else branch.
+    const cr = this.condition.compile(compiler);
+    compiler.emitBranch(Operation.JZ, cr, this.condition.concreteType, elseRef);
     compiler.deallocateRegister(cr);
 
     // Otherwise, fall through to the if branch.
     this.ifBranch.compile(compiler);
 
     // Jump to the end.
-    r = compiler.allocateRegister();
-    compiler.emit([
-      new ConstantDirective(r, new ReferenceConstant(endRef)),
-      new InstructionDirective(Instruction.createOperation(Operation.JMP, undefined, r)),
-    ]);
-    compiler.deallocateRegister(r);
+    compiler.emitJump(endRef);
 
     // Else branch.
     compiler.emit([
@@ -496,30 +469,9 @@ class ForStatement extends Statement {
       new LabelDirective(topRef),
     ]);
 
-    const condType = this.condition.concreteType.resolve();
+    // Evaluate the condition; if the condition is false (0), jump to the end.
     const cr = this.condition.compile(compiler);
-
-    // For slices, extract the pointer for the boolean test.
-    let testReg = cr;
-    if (condType instanceof SliceType) {
-      testReg = compiler.allocateRegister();
-      compiler.emit([
-        new InstructionDirective(Instruction.createOperation(Operation.LOAD, testReg, cr)).comment('slice pointer for for test'),
-      ]);
-    }
-
-    // If the condition is false (0), jump to the end.
-    let r = compiler.allocateRegister();
-    compiler.emit([
-      new ConstantDirective(r, new ReferenceConstant(endRef)),
-      new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, testReg, r))
-    ]);
-
-    // Release the condition and jump registers before compiling the body.
-    compiler.deallocateRegister(r);
-    if (testReg !== cr) {
-      compiler.deallocateRegister(testReg);
-    }
+    compiler.emitBranch(Operation.JZ, cr, this.condition.concreteType, endRef);
     compiler.deallocateRegister(cr);
 
     // For loop body. Continue jumps to continueRef (before update).
@@ -535,12 +487,7 @@ class ForStatement extends Statement {
     this.update.compile(compiler);
 
     // Return to the top.
-    r = compiler.allocateRegister();
-    compiler.emit([
-      new ConstantDirective(r, new ReferenceConstant(topRef)),
-      new InstructionDirective(Instruction.createOperation(Operation.JMP, undefined, r)),
-    ]);
-    compiler.deallocateRegister(r);
+    compiler.emitJump(topRef);
 
     // End.
     compiler.emit([
@@ -587,30 +534,9 @@ class WhileStatement extends Statement {
       new LabelDirective(topRef),
     ]);
 
-    const condType = this.condition.concreteType.resolve();
+    // Evaluate the condition; if the condition is false (0), jump to the end.
     const cr = this.condition.compile(compiler);
-
-    // For slices, extract the pointer for the boolean test.
-    let testReg = cr;
-    if (condType instanceof SliceType) {
-      testReg = compiler.allocateRegister();
-      compiler.emit([
-        new InstructionDirective(Instruction.createOperation(Operation.LOAD, testReg, cr)).comment('slice pointer for while test'),
-      ]);
-    }
-
-    // If the condition is false (0), jump to the end.
-    let r = compiler.allocateRegister();
-    compiler.emit([
-      new ConstantDirective(r, new ReferenceConstant(endRef)),
-      new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, testReg, r))
-    ]);
-
-    // Release the condition and jump registers before compiling the body.
-    compiler.deallocateRegister(r);
-    if (testReg !== cr) {
-      compiler.deallocateRegister(testReg);
-    }
+    compiler.emitBranch(Operation.JZ, cr, this.condition.concreteType, endRef);
     compiler.deallocateRegister(cr);
 
     // While loop body. Continue jumps to topRef (condition recheck).
@@ -619,12 +545,7 @@ class WhileStatement extends Statement {
     });
 
     // Return to the top.
-    r = compiler.allocateRegister();
-    compiler.emit([
-      new ConstantDirective(r, new ReferenceConstant(topRef)),
-      new InstructionDirective(Instruction.createOperation(Operation.JMP, undefined, r)),
-    ]);
-    compiler.deallocateRegister(r);
+    compiler.emitJump(topRef);
 
     // End.
     compiler.emit([
@@ -690,7 +611,7 @@ class ReturnStatement extends Statement {
       r = compiler.emitConversion(r, this.expression.concreteType, this.returnType);
     }
 
-    if (!this.returnType.integral && !this.returnType.isFloat && !this.returnType.isConvertibleTo(Type.Void)) {
+    if (this.returnType.returnsByPointer) {
       // We need to copy the value pointed to by `r` into the first function parameter called `$return`.
       const dr = compiler.allocateRegister();
       compiler.emitIdentifier('$return', 'parameter', dr, true);
@@ -737,12 +658,7 @@ class BreakStatement extends Statement {
       throw new InternalError(`unable to compile break outside of a for or while statement`);
     }
 
-    const r = compiler.allocateRegister();
-    compiler.emit([
-      new ConstantDirective(r, new ReferenceConstant(compiler.breakReference)),
-      new InstructionDirective(Instruction.createOperation(Operation.JMP, undefined, r)),
-    ]);
-    compiler.deallocateRegister(r);
+    compiler.emitJump(compiler.breakReference);
   }
 
   public returns(): boolean {
@@ -770,12 +686,7 @@ class ContinueStatement extends Statement {
       throw new InternalError(`unable to compile continue outside of a for or while statement`);
     }
 
-    const r = compiler.allocateRegister();
-    compiler.emit([
-      new ConstantDirective(r, new ReferenceConstant(compiler.continueReference)),
-      new InstructionDirective(Instruction.createOperation(Operation.JMP, undefined, r)),
-    ]);
-    compiler.deallocateRegister(r);
+    compiler.emitJump(compiler.continueReference);
   }
 
   public returns(): boolean {

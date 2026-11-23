@@ -170,6 +170,14 @@ abstract class Type extends Syntax {
   }
 
   /**
+   * Whether a function returning this type returns it through a hidden,
+   * caller-provided destination pointer (multi-word, non-void values).
+   */
+  public get returnsByPointer(): boolean {
+    return !this.integral && !this.isFloat && !this.isConvertibleTo(Type.Void);
+  }
+
+  /**
    * Whether this type is a floating point type.
    */
   public get isFloat(): boolean {
@@ -1050,31 +1058,7 @@ class SliceType extends Type {
       return true;
     }
 
-    if (type instanceof StructType) {
-      if (type.members.length !== 3) {
-        return false;
-      }
-
-      const pointer = type.members[0];
-      const length = type.members[1];
-      const capacity = type.members[2];
-
-      if (pointer.identifier !== 'pointer' ||
-          length.identifier !== 'length' ||
-          capacity.identifier !== 'capacity') {
-        return false;
-      }
-
-      const pointerType = pointer.type.resolve();
-      if (!(pointerType instanceof PointerType)) {
-        return false;
-      }
-
-      // Don't need to check element type unification here, just shape
-      return true;
-    }
-
-    return false;
+    return type instanceof StructType && type.sliceShape !== undefined;
   }
 
   /**
@@ -1093,13 +1077,11 @@ class SliceType extends Type {
       };
     }
 
-    if (type instanceof StructType && this.isSliceLike(type)) {
+    const shape = type instanceof StructType ? type.sliceShape : undefined;
+    if (type instanceof StructType && shape) {
       // Struct layout: compute offsets from member positions
-      const pointer = type.members[0];
-      const pointerType = pointer.type.resolve() as PointerType;
-
       return {
-        elementType: pointerType.dereference(),
+        elementType: shape.pointer.dereference(),
         lengthOffset: type.members[0].type.size,  // After pointer field
         capacityOffset: type.members[0].type.size + type.members[1].type.size,  // After pointer + length
       };
@@ -1129,36 +1111,7 @@ class SliceType extends Type {
     // Slices also unify with structs that have the same shape:
     // struct { pointer: * T; length: byte; capacity: byte; }
     if (type instanceof StructType) {
-      if (type.members.length !== 3) {
-        return false;
-      }
-
-      const pointer = type.members[0];
-      const length = type.members[1];
-      const capacity = type.members[2];
-
-      if (pointer.identifier !== 'pointer' ||
-          length.identifier !== 'length' ||
-          capacity.identifier !== 'capacity') {
-        return false;
-      }
-
-      // Check types: pointer should be * elementType, length and capacity should be byte
-      const pointerType = pointer.type.resolve();
-      if (!(pointerType instanceof PointerType)) {
-        return false;
-      }
-
-      if (!pointerType.dereference().isUnifiableWith(this.type, nominal)) {
-        return false;
-      }
-
-      if (!length.type.isUnifiableWith(Type.Byte, nominal) ||
-          !capacity.type.isUnifiableWith(Type.Byte, nominal)) {
-        return false;
-      }
-
-      return true;
+      return type.unifiesWithSlice(this, nominal);
     }
 
     return false;
@@ -1256,38 +1209,48 @@ class StructType extends Type {
     // Structs with the shape { pointer: * T; length: byte; capacity: byte; }
     // unify with SliceType T[].
     if (type instanceof SliceType) {
-      if (this.members.length !== 3) {
-        return false;
-      }
-
-      const pointer = this.members[0];
-      const length = this.members[1];
-      const capacity = this.members[2];
-
-      if (pointer.identifier !== 'pointer' ||
-          length.identifier !== 'length' ||
-          capacity.identifier !== 'capacity') {
-        return false;
-      }
-
-      const pointerType = pointer.type.resolve();
-      if (!(pointerType instanceof PointerType)) {
-        return false;
-      }
-
-      if (!pointerType.dereference().isUnifiableWith(type.index(), nominal)) {
-        return false;
-      }
-
-      if (!length.type.isUnifiableWith(Type.Byte, nominal) ||
-          !capacity.type.isUnifiableWith(Type.Byte, nominal)) {
-        return false;
-      }
-
-      return true;
+      return this.unifiesWithSlice(type, nominal);
     }
 
     return false;
+  }
+
+  /**
+   * If this struct has the canonical slice shape
+   * `{ pointer: * T; length: ...; capacity: ...; }`, returns its members.
+   *
+   * Note: uses the full field names `length` and `capacity` because `cap`
+   * and `len` are operators.
+   */
+  public get sliceShape(): { pointer: PointerType; length: Member; capacity: Member; } | undefined {
+    if (this.members.length !== 3) {
+      return;
+    }
+    const [pointer, length, capacity] = this.members;
+    if (pointer.identifier !== 'pointer' || length.identifier !== 'length' || capacity.identifier !== 'capacity') {
+      return;
+    }
+    const pointerType = pointer.type.resolve();
+    if (!(pointerType instanceof PointerType)) {
+      return;
+    }
+    return { pointer: pointerType, length, capacity };
+  }
+
+  /**
+   * Whether this struct has the slice shape with element type unifiable with
+   * the given slice's element type and `byte` length and capacity.
+   */
+  public unifiesWithSlice(slice: SliceType, nominal: boolean): boolean {
+    const shape = this.sliceShape;
+    if (!shape) {
+      return false;
+    }
+    return (
+      shape.pointer.dereference().isUnifiableWith(slice.index(), nominal) &&
+      shape.length.type.isUnifiableWith(Type.Byte, nominal) &&
+      shape.capacity.type.isUnifiableWith(Type.Byte, nominal)
+    );
   }
 
   public offset(identifier: string): number {

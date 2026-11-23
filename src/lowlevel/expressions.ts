@@ -1705,89 +1705,26 @@ class BinaryExpression extends Expression {
 
   public compile(compiler: Compiler, lvalue?: boolean): Register {
     switch (this.operator) {
-      case '&&': {
-        // Lazy evaluation.
-        //
-        // Evaluate left => lr.
-        // If zero, jump exit.
-        // Evaluate right, move  rr => lr.
-        // Exit:
-        // Return lr
-        const leftType = this.left.concreteType.resolve();
-        const lr = this.left.compile(compiler);
-
-        // For slices, extract the pointer for the boolean test.
-        let testReg = lr;
-        if (leftType instanceof SliceType) {
-          testReg = compiler.allocateRegister();
-          compiler.emit([
-            new InstructionDirective(Instruction.createOperation(Operation.LOAD, testReg, lr)).comment('slice pointer for && test'),
-          ]);
-        }
-
-        const endRef = compiler.generateReference('and_end');
-        const r = compiler.allocateRegister();
-
-        compiler.emit([
-          new ConstantDirective(r, new ReferenceConstant(endRef)),
-          new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, testReg, r)),
-        ]);
-        compiler.deallocateRegister(r);
-
-        if (testReg !== lr) {
-          compiler.deallocateRegister(testReg);
-        }
-
-        const rr = this.right.compile(compiler);
-
-        compiler.emitMove(lr, rr);
-        compiler.emit([
-          new LabelDirective(endRef).comment('end &&'),
-        ]);
-
-        compiler.deallocateRegister(rr);
-
-        return lr;
-      }
-
+      case '&&':
       case '||': {
         // Lazy evaluation.
         //
-        // Eavluate left => lr.
-        // If non-zero, jump exit.
+        // Evaluate left => lr.
+        // If zero (`&&`) or non-zero (`||`), jump to exit.
         // Evaluate right, move rr => lr.
         // Exit:
         // Return lr
-        const leftType = this.left.concreteType.resolve();
+        const isAnd = this.operator === '&&';
         const lr = this.left.compile(compiler);
 
-        // For slices, extract the pointer for the boolean test.
-        let testReg = lr;
-        if (leftType instanceof SliceType) {
-          testReg = compiler.allocateRegister();
-          compiler.emit([
-            new InstructionDirective(Instruction.createOperation(Operation.LOAD, testReg, lr)).comment('slice pointer for || test'),
-          ]);
-        }
-
-        const endRef = compiler.generateReference('or_end');
-        const r = compiler.allocateRegister();
-
-        compiler.emit([
-          new ConstantDirective(r, new ReferenceConstant(endRef)),
-          new InstructionDirective(Instruction.createOperation(Operation.JNZ, undefined, testReg, r)),
-        ]);
-        compiler.deallocateRegister(r);
-
-        if (testReg !== lr) {
-          compiler.deallocateRegister(testReg);
-        }
+        const endRef = compiler.generateReference(isAnd ? 'and_end' : 'or_end');
+        compiler.emitBranch(isAnd ? Operation.JZ : Operation.JNZ, lr, this.left.concreteType, endRef);
 
         const rr = this.right.compile(compiler);
 
         compiler.emitMove(lr, rr);
         compiler.emit([
-          new LabelDirective(endRef),
+          new LabelDirective(endRef).comment(`end ${this.operator}`),
         ]);
 
         compiler.deallocateRegister(rr);
@@ -2008,27 +1945,16 @@ class UnaryExpression extends Expression {
         return er;
       }
       case '!': {
-        const exprType = this.expression.concreteType.resolve();
-        let er = this.expression.compile(compiler);
-
-        // For compound types like slices, extract the presence component.
-        const boolTest = exprType.booleanTest();
-        if (boolTest && boolTest.offset > 0) {
-          compiler.emitIncrement(er, boolTest.offset, 'boolean test offset');
-        }
-        // For slices, we need to load the pointer value (first word).
-        if (exprType instanceof SliceType) {
-          compiler.emit([
-            new InstructionDirective(Instruction.createOperation(Operation.LOAD, er, er)).comment('slice pointer for boolean test'),
-          ]);
-        }
+        const er = this.expression.compile(compiler);
+        const tr = compiler.emitTruthTest(er, this.expression.concreteType);
 
         // We want !0 == 1, and !(non-zero) == 0. This is exactly the semantics of `EQ`.
         const r = compiler.allocateRegister();
         compiler.emit([
           new ConstantDirective(r, new ImmediateConstant(0)).comment(`${this}`),
-          new InstructionDirective(Instruction.createOperation(Operation.EQ, r, r, er)),
+          new InstructionDirective(Instruction.createOperation(Operation.EQ, r, r, tr)),
         ]);
+        compiler.releaseTruthTest(tr, er);
         compiler.deallocateRegister(er);
         return r;
       }
@@ -2235,7 +2161,7 @@ class CallExpression extends Expression {
 
       // Non-integral return: allocate storage and push destination as hidden first arg.
       const returnType = this.functionType.returnType;
-      if (!returnType.integral && !returnType.isFloat && !returnType.isConvertibleTo(Type.Void)) {
+      if (returnType.returnsByPointer) {
         if (!(compiler instanceof StorageCompiler)) {
           throw new InternalError('expected storage for non-integral return');
         }
@@ -2904,42 +2830,17 @@ class ConditionalExpression extends Expression {
   }
 
   public compile(compiler: Compiler, lvalue?: boolean): Register {
-    const condType = this.condition.concreteType.resolve();
-    const cr = this.condition.compile(compiler, lvalue);
-
-    // For slices, extract the pointer for the boolean test.
-    let testReg = cr;
-    if (condType instanceof SliceType) {
-      testReg = compiler.allocateRegister();
-      compiler.emit([
-        new InstructionDirective(Instruction.createOperation(Operation.LOAD, testReg, cr)).comment('slice pointer for ?: test'),
-      ]);
-    }
+    const cr = this.condition.compile(compiler);
 
     const elseRef = compiler.generateReference('cond_else');
     const endRef = compiler.generateReference('cond_end');
-    let r = compiler.allocateRegister();
-
-    compiler.emit([
-      new ConstantDirective(r, new ReferenceConstant(elseRef)),
-      new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, testReg, r)),
-    ]);
-    compiler.deallocateRegister(r);
-
-    if (testReg !== cr) {
-      compiler.deallocateRegister(testReg);
-    }
+    compiler.emitBranch(Operation.JZ, cr, this.condition.concreteType, elseRef);
 
     const ir = this.ifExpression.compile(compiler, lvalue);
 
     compiler.emitMove(cr, ir);
     compiler.deallocateRegister(ir);
-    r = compiler.allocateRegister();
-    compiler.emit([
-      new ConstantDirective(r, new ReferenceConstant(endRef)),
-      new InstructionDirective(Instruction.createOperation(Operation.JMP, undefined, r)),
-    ]);
-    compiler.deallocateRegister(r);
+    compiler.emitJump(endRef);
 
     compiler.emit([
       new LabelDirective(elseRef),
