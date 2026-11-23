@@ -524,8 +524,11 @@ class Compiler {
    * @param comment optional comment.
    */
   public emitStaticStore(dr: Register, sr: Register, size: number = 1, comment: string = ''): void {
-    if (size <= 0) {
+    if (size < 0) {
       throw new InternalError(`invalid store ${size}`);
+    }
+    if (size === 0) {
+      return;
     }
 
     // "Unroll" lops of length 1.
@@ -596,8 +599,11 @@ class Compiler {
    * @param comment optional comment.
    */
   public emitStaticCopy(dr: Register, sr: Register, size: number, comment: string = ''): void {
-    if (size <= 0) {
+    if (size < 0) {
       throw new InternalError(`invalid copy ${size}`);
+    }
+    if (size === 0) {
+      return;
     }
 
     // Non-integrals have `size >= 1` (because you can have a 1-byte struct), and must

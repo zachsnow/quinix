@@ -618,7 +618,7 @@ class ArrayLiteralExpression extends Expression {
         this.error(context, `expected contextual array type for empty array`);
         elementType = Type.Error;
       }
-      return new SliceType(elementType);
+      return new ArrayType(elementType, 0);
     }
 
     // Each element of an array must have the same type; note that, similarly to
