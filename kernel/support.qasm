@@ -89,8 +89,8 @@ data @kernel_interrupt_sp 0x1FF00
 ; Wait for interrupts (does not return).
 @global::kernel::support::wait:
   wait
-  constant r0 0xffffffff  ; Error -- we should never reach this point.
-  halt
+  constant r1 @global::kernel::support::wait
+  jmp r1                  ; Keep waiting after each interrupt.
 
 ; Wait for an interrupt and then return.
 @global::kernel::support::wait_for_interrupt:
