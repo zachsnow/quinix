@@ -12,6 +12,12 @@ const log = logger("vm:debugger");
 
 type CommandHandlerResult = "done" | undefined;
 type CommandHandler = (...args: string[]) => Promise<CommandHandlerResult>;
+/**
+ * Translates a virtual address to a physical address, returning `undefined`
+ * if the address is not mapped.
+ */
+type AddressTranslator = (virtualAddress: Address) => Address | undefined;
+
 type ParsedCommand = {
   command: CommandHandler;
   args: string[];
@@ -52,10 +58,18 @@ class Debugger {
 
   private resolvable: ResolvablePromise<VMResult | undefined>;
 
-  public constructor(vm: VM, state: State, memory: Memory) {
+  private translate?: AddressTranslator;
+
+  /**
+   * @param translate optional virtual-to-physical translator used for `ip` and `sp`
+   * when the MMU is enabled. Without it, register values are treated as physical
+   * addresses, which is only correct when the MMU is disabled or identity-mapped.
+   */
+  public constructor(vm: VM, state: State, memory: Memory, translate?: AddressTranslator) {
     this.vm = vm;
     this.state = state;
     this.memory = memory;
+    this.translate = translate;
 
     const commands: [string, CommandHandler][] = [
       ["continue", this.continue],
@@ -98,6 +112,11 @@ class Debugger {
 
     this.interface.on("line", (e) => {
       this.onLine(e);
+    });
+
+    // Closing the input (e.g. Ctrl-D) quits, as `quit` does.
+    this.interface.on("close", () => {
+      this.resolvable.resolve(-1);
     });
 
     this.onLine("i");
@@ -157,13 +176,22 @@ class Debugger {
   private async frame(count: string = "16"): Promise<CommandHandlerResult> {
     // help: frame [count] -- display current stack frame (ish).
     // TODO: figure out how to show the current frame, not just the recent stack.
-    const sp = this.state.registers[Compiler.SP];
+    const sp = this.physical(this.state.registers[Compiler.SP]);
+    if (sp === undefined) {
+      this.error(`sp is not mapped`);
+      return;
+    }
     return this.mem(sp.toString(), "8", count, "true");
   }
 
   private async info(): Promise<CommandHandlerResult> {
     // help: info -- display overview.
-    const encoded = this.memory[this.state.registers[Register.IP]];
+    const ip = this.physical(this.state.registers[Register.IP]);
+    if (ip === undefined || ip >= this.memory.length) {
+      this.write(`     ${this.color(this.state.toString(), Color.Green)}: ip is not mapped`);
+      return;
+    }
+    const encoded = this.memory[ip];
     const decoded = Instruction.decode(encoded);
 
     this.write(
@@ -210,6 +238,7 @@ class Debugger {
       const val = Immediate.parse(value || "");
       if (isNaN(val)) {
         this.error(`invalid value ${value}`);
+        return;
       }
       this.state.registers[r] = val;
       this.write(
@@ -259,7 +288,12 @@ class Debugger {
 
   private async where(count?: string): Promise<CommandHandlerResult> {
     // help: where [count] -- display decoding of current and nearby instructions.
-    return this.decode(this.state.registers[Register.IP].toString(), count);
+    const ip = this.physical(this.state.registers[Register.IP]);
+    if (ip === undefined) {
+      this.error(`ip is not mapped`);
+      return;
+    }
+    return this.decode(ip.toString(), count);
   }
 
   private async decode(
@@ -267,7 +301,7 @@ class Debugger {
     count: string = "8",
     high: string = ""
   ): Promise<CommandHandlerResult> {
-    // help: decode [count] [max] -- decode instructions.
+    // help: decode <address> [count] [max] -- decode instructions at a physical address.
     if (arguments.length === 0) {
       this.write("d <address> [count]");
       return;
@@ -302,7 +336,7 @@ class Debugger {
     high: string = "",
     reverse?: string
   ): Promise<CommandHandlerResult> {
-    // help: memory <address> [count] [max] -- display a memory dump.
+    // help: memory <address> [count] [max] -- display a dump of physical memory.
     if (arguments.length === 0) {
       this.write("d <address> [count]");
       return;
@@ -363,6 +397,16 @@ class Debugger {
     this.vm.clearWatchpoints();
     this.write("Watchpoints cleared");
     return;
+  }
+
+  /**
+   * Translates a virtual address (e.g. the value of `ip` or `sp`) to physical.
+   */
+  private physical(virtualAddress: Address): Address | undefined {
+    if (!this.translate) {
+      return virtualAddress;
+    }
+    return this.translate(virtualAddress);
   }
 
   private parseValue(value: string): number {
@@ -438,10 +482,6 @@ class Debugger {
         this.interface.prompt();
       }
     });
-  }
-
-  private onClose() {
-    throw new Error("close!");
   }
 
   private write(s: string) {
