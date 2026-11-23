@@ -1,4 +1,15 @@
-import { MemoryBlockStorage, FileBlockStorage, BlockDevicePeripheral } from './peripherals';
+import '@/vm/vm'; // Load the VM first to avoid a peripherals <-> mmu import cycle.
+import {
+  MemoryBlockStorage,
+  FileBlockStorage,
+  BlockDevicePeripheral,
+  DebugFilePeripheral,
+  DebugInputPeripheral,
+} from './peripherals';
+import { Memory } from '@/lib/types';
+import { stringToCodePoints, codePointsToString } from '@/lib/util';
+import type { Peripheral } from '@/vm/peripherals';
+import type { VM } from '@/vm/vm';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -122,5 +133,102 @@ describe('BlockDevicePeripheral', () => {
     const storage = new MemoryBlockStorage(100);
     const peripheral = new BlockDevicePeripheral(storage, 64);
     expect(peripheral.sectorSize).toBe(64);
+  });
+});
+
+function mapPeripheral(peripheral: Peripheral, memory: Memory, size: number) {
+  const vm = { dump: (address: number, length: number) => memory.createView(address, length) };
+  peripheral.map(vm as unknown as VM, { peripheral, base: 0, view: memory.createView(0, size) });
+}
+
+describe('BlockDevicePeripheral DMA', () => {
+  test('out-of-range write buffer sets ERROR status instead of throwing', () => {
+    const memory = new Memory(64);
+    const peripheral = new BlockDevicePeripheral(new MemoryBlockStorage(16), 8);
+    mapPeripheral(peripheral, memory, 8);
+
+    memory[0x2] = 0;          // LBA
+    memory[0x3] = 1;          // COUNT
+    memory[0x4] = 0x7fffffff; // BUFFER_PTR
+    memory[0x0] = 0x2;        // CMD_WRITE
+    expect(() => peripheral.notify(0)).not.toThrow();
+    expect(memory[0x1]).toBe(0xff);
+    expect(memory[0x7]).toBe(0x3);
+  });
+
+  test('round-trips a sector through FileBlockStorage', async () => {
+    const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'block-device-test-'));
+    const storage = new FileBlockStorage(path.join(tempDir, 'disk.img'), 16, 8);
+    try {
+      const memory = new Memory(64);
+      const peripheral = new BlockDevicePeripheral(storage, 8);
+      mapPeripheral(peripheral, memory, 8);
+
+      for (let i = 0; i < 8; i++) {
+        memory[16 + i] = 0x100 + i;
+      }
+      memory[0x2] = 3;
+      memory[0x3] = 1;
+      memory[0x4] = 16;
+      memory[0x0] = 0x2;
+      peripheral.notify(0);
+      await Bun.sleep(1);
+      expect(memory[0x1]).toBe(0x0);
+
+      memory[0x4] = 32;
+      memory[0x0] = 0x1;
+      peripheral.notify(0);
+      await Bun.sleep(1);
+      expect(memory[0x1]).toBe(0x0);
+      expect(Array.from(memory.slice(32, 40))).toEqual(Array.from(memory.slice(16, 24)));
+    } finally {
+      await storage.close();
+      await fs.promises.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('DebugFilePeripheral', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'debug.file-test-'));
+  });
+
+  afterEach(async () => {
+    await fs.promises.rm(tempDir, { recursive: true, force: true });
+  });
+
+  test('consecutive writes go to their own files relative to baseDir', async () => {
+    const peripheral: any = new DebugFilePeripheral(tempDir);
+    await peripheral.onWrite(stringToCodePoints('a.txt'));
+    await peripheral.onWrite(stringToCodePoints('first'));
+    await peripheral.onWrite(stringToCodePoints('b.txt'));
+    await peripheral.onWrite(stringToCodePoints('second'));
+
+    expect(await fs.promises.readFile(path.join(tempDir, 'a.txt'), 'utf-8')).toBe('first');
+    expect(await fs.promises.readFile(path.join(tempDir, 'b.txt'), 'utf-8')).toBe('second');
+  });
+
+  test('extensionless file is read as binary even if baseDir contains a dot', async () => {
+    await fs.promises.writeFile(path.join(tempDir, 'prog'), Buffer.from([0x78, 0x56, 0x34, 0x12]));
+    const peripheral: any = new DebugFilePeripheral(tempDir);
+    await peripheral.onWrite(stringToCodePoints('prog'));
+    expect(await peripheral.onRead()).toEqual([0x12345678]);
+  });
+});
+
+describe('DebugInputPeripheral', () => {
+  test('returns each line when one chunk contains several lines', async () => {
+    const peripheral: any = new DebugInputPeripheral();
+    try {
+      const first = peripheral.onRead();
+      peripheral.listener(Buffer.from('one\ntwo\nthree\n'));
+      expect(codePointsToString(await first)).toBe('one');
+      expect(codePointsToString(await peripheral.onRead())).toBe('two');
+      expect(codePointsToString(await peripheral.onRead())).toBe('three');
+    } finally {
+      peripheral.unmap();
+    }
   });
 });
