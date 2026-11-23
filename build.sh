@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+cd "$(dirname "$0")"
+
 # Helper function to run peggy with ts-pegjs and custom header
 run_peggy() {
     local header_file=$1
@@ -8,10 +10,8 @@ run_peggy() {
     shift 2
     local inputs=("$@")
 
-    local header
-    header=$(cat "$header_file")
     local header_json
-    header_json=$(echo "$header" | jq -Rs .)
+    header_json=$(bun -e 'process.stdout.write(JSON.stringify(require("fs").readFileSync(process.argv[1], "utf-8")))' "$header_file")
 
     bun node_modules/.bin/peggy --plugin ts-pegjs \
         --extra-options "{\"tspegjs\": {\"customHeader\": $header_json, \"skipTypeComputation\": true}}" \
@@ -24,20 +24,20 @@ run_peggy src/assembly/parser.prelude.ts src/assembly/parser.ts src/assembly/par
 echo "Building lowlevel parsers..."
 
 # Create temp directory for concatenated grammar files
-TMPDIR=$(mktemp -d)
-trap "rm -rf $TMPDIR" EXIT
+GRAMMAR_DIR=$(mktemp -d)
+trap 'rm -rf "$GRAMMAR_DIR"' EXIT
 
-cat src/lowlevel/types-parser.pegjs src/lowlevel/base-parser.pegjs > "$TMPDIR/types.pegjs"
-run_peggy src/lowlevel/parser.prelude.ts src/lowlevel/types-parser.ts "$TMPDIR/types.pegjs"
+cat src/lowlevel/types-parser.pegjs src/lowlevel/base-parser.pegjs > "$GRAMMAR_DIR/types.pegjs"
+run_peggy src/lowlevel/parser.prelude.ts src/lowlevel/types-parser.ts "$GRAMMAR_DIR/types.pegjs"
 
-cat src/lowlevel/expressions-parser.pegjs src/lowlevel/types-parser.pegjs src/lowlevel/base-parser.pegjs > "$TMPDIR/expressions.pegjs"
-run_peggy src/lowlevel/parser.prelude.ts src/lowlevel/expressions-parser.ts "$TMPDIR/expressions.pegjs"
+cat src/lowlevel/expressions-parser.pegjs src/lowlevel/types-parser.pegjs src/lowlevel/base-parser.pegjs > "$GRAMMAR_DIR/expressions.pegjs"
+run_peggy src/lowlevel/parser.prelude.ts src/lowlevel/expressions-parser.ts "$GRAMMAR_DIR/expressions.pegjs"
 
-cat src/lowlevel/statements-parser.pegjs src/lowlevel/expressions-parser.pegjs src/lowlevel/types-parser.pegjs src/lowlevel/base-parser.pegjs > "$TMPDIR/statements.pegjs"
-run_peggy src/lowlevel/parser.prelude.ts src/lowlevel/statements-parser.ts "$TMPDIR/statements.pegjs"
+cat src/lowlevel/statements-parser.pegjs src/lowlevel/expressions-parser.pegjs src/lowlevel/types-parser.pegjs src/lowlevel/base-parser.pegjs > "$GRAMMAR_DIR/statements.pegjs"
+run_peggy src/lowlevel/parser.prelude.ts src/lowlevel/statements-parser.ts "$GRAMMAR_DIR/statements.pegjs"
 
-cat src/lowlevel/parser.pegjs src/lowlevel/statements-parser.pegjs src/lowlevel/expressions-parser.pegjs src/lowlevel/types-parser.pegjs src/lowlevel/base-parser.pegjs > "$TMPDIR/parser.pegjs"
-run_peggy src/lowlevel/parser.prelude.ts src/lowlevel/parser.ts "$TMPDIR/parser.pegjs"
+cat src/lowlevel/parser.pegjs src/lowlevel/statements-parser.pegjs src/lowlevel/expressions-parser.pegjs src/lowlevel/types-parser.pegjs src/lowlevel/base-parser.pegjs > "$GRAMMAR_DIR/parser.pegjs"
+run_peggy src/lowlevel/parser.prelude.ts src/lowlevel/parser.ts "$GRAMMAR_DIR/parser.pegjs"
 
 echo "Type checking core (no platform deps)..."
 bunx tsc -p tsconfig.core.json --noEmit
@@ -55,8 +55,10 @@ echo "Building browser bundle..."
 mkdir -p build
 bun build src/platform/browser/index.ts --target=browser --format=esm --outfile=build/quinix.js
 
+# Bundled tools locate the project root (for shared/, bare/, user/) by
+# walking up from build/; set QUINIX_ROOT to override.
 echo "Building CLI tools..."
-for tool in qasm qllc qrun qvm; do
+for tool in qasm qllc qrun qvm qdasm qfs qstrings qbench; do
     bun build "bin/${tool}.ts" --target=bun --outfile="build/${tool}"
     chmod +x "build/${tool}"
 done

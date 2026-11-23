@@ -5,6 +5,11 @@
 
 import { AssemblyProgram } from '@/assembly/assembly';
 import { Disassembler } from '@/assembly/disassembly';
+import { compileQLLToBinary } from '@test/helpers';
+import fs from 'fs';
+import path from 'path';
+
+const ROOT = path.join(import.meta.dir, '../..');
 
 function assemble(source: string): Uint32Array {
   const program = AssemblyProgram.parse(source, 'test.qasm');
@@ -157,6 +162,79 @@ describe('Disassembler: round-trip', () => {
       'halt',
     ].join('\n');
     const { original, reassembled } = roundTrip(source);
+    expect(reassembled).toEqual(original);
+  });
+
+  test('zero immediate followed by halt mid-program', () => {
+    const source = [
+      'constant r0 0x0',
+      'halt',
+      '@foo:',
+      'constant r1 @foo',
+      'add r1 r1 r1',
+      'jmp r1',
+    ].join('\n');
+    const { original, reassembled, disassembled } = roundTrip(source);
+    expect(reassembled).toEqual(original);
+    expect(disassembled).toContain('add r1 r1 r1');
+    expect(disassembled).toContain('jmp r1');
+  });
+
+  test('trailing zero data words', () => {
+    const source = 'constant r0 @x\nhalt\ndata @x 0 0';
+    const { original, reassembled, disassembled } = roundTrip(source);
+    expect(reassembled).toEqual(original);
+    expect(disassembled).toMatch(/constant r0 @D0/);
+    expect(disassembled).toMatch(/data @D0 0x00000000/);
+  });
+
+  test('leading zero data word after code ending in halt', () => {
+    const source = 'constant r0 @x\nconstant r1 @y\nhalt\ndata @x 0\ndata @y 7';
+    const { original, reassembled } = roundTrip(source);
+    expect(reassembled).toEqual(original);
+  });
+
+  test('strings with tabs, carriage returns and quotes', () => {
+    const source = "data @s 'a\\tb\\r\\n\\'c\\\\'\nconstant r0 @s\nhalt";
+    const { original, reassembled, disassembled } = roundTrip(source);
+    expect(reassembled).toEqual(original);
+    expect(disassembled).toContain("'a\\tb\\r\\n\\'c\\\\'");
+  });
+
+  test('label at end of code', () => {
+    const source = 'constant r0 @end\njmp r0\n@end:\ndata @x 0x5';
+    const { original, reassembled } = roundTrip(source);
+    expect(reassembled).toEqual(original);
+  });
+
+  test('QASM examples and tests round-trip', () => {
+    const files = [
+      ...['examples/assembly', 'tests/qasm'].flatMap((dir) =>
+        fs.readdirSync(path.join(ROOT, dir))
+          .filter((f) => f.endsWith('.qasm'))
+          .map((f) => path.join(ROOT, dir, f))
+      ),
+    ];
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const { original, reassembled } = roundTrip(fs.readFileSync(file, 'utf-8'));
+      expect(reassembled).toEqual(original);
+    }
+  });
+
+  test('compiled QLL round-trips', () => {
+    const result = compileQLLToBinary(`
+      global zero: byte = 0;
+      global zeros: byte[3] = [0, 0, 0];
+      global s: byte[] = "tab\\tline\\nnext";
+      function main(): byte {
+        zeros[1] = zero;
+        return len s + zeros[1];
+      }
+    `, { includeAllocator: true });
+    expect(result.errors).toEqual([]);
+    const original = result.binary!;
+    const reassembled = assemble(new Disassembler(original).disassemble());
     expect(reassembled).toEqual(original);
   });
 });

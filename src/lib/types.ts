@@ -101,15 +101,25 @@ class Memory extends Uint32Array {
    * Converts this memory region to bytes.
    */
   public toBytes(): Uint8Array {
-    return new Uint8Array(this.buffer);
+    return new Uint8Array(this.buffer, this.byteOffset, this.byteLength);
   }
 
   /**
-   * Converts the given bytes to memory.
+   * Converts the given bytes to memory. The bytes are shared when they are
+   * suitably aligned, and copied otherwise.
    *
-   * @param bytes the bytes to convert to memory.
+   * @param bytes the bytes to convert to memory; the length must be a
+   * multiple of 4.
    */
   public static fromBytes(bytes: Uint8Array): Memory {
+    if (bytes.byteLength % Memory.BYTES_PER_ELEMENT !== 0) {
+      throw new Error(
+        `invalid binary: length ${bytes.byteLength} is not a multiple of ${Memory.BYTES_PER_ELEMENT} bytes`
+      );
+    }
+    if (bytes.byteOffset % Memory.BYTES_PER_ELEMENT !== 0) {
+      bytes = bytes.slice();
+    }
     return new Memory(
       bytes.buffer as ArrayBuffer,
       bytes.byteOffset,

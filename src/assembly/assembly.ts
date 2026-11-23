@@ -99,15 +99,32 @@ abstract class Directive extends Syntax {
    * comment. Does some padding to make it look cute.
    *
    * @param text the text to annotate.
+   * @param annotation additional text to prepend to the comment.
    */
-  protected withComment(text: string) {
-    if (!this._comment) {
+  private withComment(text: string, annotation?: string) {
+    const comment = annotation
+      ? (this._comment ? `${annotation} -- ${this._comment}` : annotation)
+      : this._comment;
+    if (!comment) {
       return text;
     }
-    const characters = 72 - text.length;
-    const space =
-      characters > 0 ? new Array(72 - text.length).fill(" ").join("") : " ";
-    return `${text}${space}; ${this._comment}`;
+    const space = " ".repeat(Math.max(1, 72 - text.length));
+    return `${text}${space}; ${comment}`;
+  }
+
+  /**
+   * Adds the given reference to the address table, reporting duplicates.
+   */
+  protected defineReference(assembler: Assembler, reference: Reference, ip: Address): void {
+    try {
+      reference.preassemble(assembler, ip);
+    } catch (e) {
+      if (e instanceof InternalError) {
+        this.error(assembler, `duplicate label ${reference}`);
+      } else {
+        throw e;
+      }
+    }
   }
 
   /**
@@ -125,7 +142,20 @@ abstract class Directive extends Syntax {
     return this;
   }
 
-  public abstract toString(): string;
+  /**
+   * The directive's text, without any comment.
+   */
+  protected abstract render(): string;
+
+  /**
+   * The directive's text, with its comment (if any).
+   *
+   * @param annotation additional text to prepend to the comment; it is
+   * not stored on the directive.
+   */
+  public toString(annotation?: string): string {
+    return this.withComment(this.render(), annotation);
+  }
 }
 
 /**
@@ -184,9 +214,12 @@ class TextData extends Data {
       ["\\", "\\\\"],
       ["'", "\\'"],
       ["\n", "\\n"],
+      ["\r", "\\r"],
+      ["\t", "\\t"],
+      ["\0", "\\0"],
     ];
     return replacements.reduce((s, [c, r]) => {
-      return s.replace(c, r);
+      return s.replaceAll(c, r);
     }, s);
   }
 }
@@ -261,23 +294,15 @@ class DataDirective extends Directive {
   }
 
   public preassemble(assembler: Assembler, ip: Address): void {
-    try {
-      this.reference.preassemble(assembler, ip);
-    } catch (e) {
-      if (e instanceof InternalError) {
-        this.error(assembler, `duplicate label ${this.reference}`);
-      } else {
-        throw e;
-      }
-    }
+    this.defineReference(assembler, this.reference, ip);
   }
 
   public assemble(assembler: Assembler): Instruction[] {
     return this.data.assemble(assembler);
   }
 
-  public toString(): string {
-    return this.withComment(`data ${this.reference} ${this.data}`);
+  protected render(): string {
+    return `data ${this.reference} ${this.data}`;
   }
 
   public get size() {
@@ -360,10 +385,8 @@ class ConstantDirective extends Directive {
     ];
   }
 
-  public toString(): string {
-    return this.withComment(
-      `constant ${Register.toString(this.dr)} ${this.constant}`
-    );
+  protected render(): string {
+    return `constant ${Register.toString(this.dr)} ${this.constant}`;
   }
 
   public get size(): number {
@@ -385,23 +408,15 @@ class LabelDirective extends Directive {
   }
 
   public preassemble(assembler: Assembler, ip: Address): void {
-    try {
-      this.reference.preassemble(assembler, ip);
-    } catch (e) {
-      if (e instanceof InternalError) {
-        this.error(assembler, `duplicate label ${this.reference}`);
-      } else {
-        throw e;
-      }
-    }
+    this.defineReference(assembler, this.reference, ip);
   }
 
   public assemble(assembler: Assembler): Instruction[] {
     return [];
   }
 
-  public toString(): string {
-    return this.withComment(`${this.reference}:`);
+  protected render(): string {
+    return `${this.reference}:`;
   }
 
   public get size() {
@@ -424,8 +439,8 @@ class InstructionDirective extends Directive {
     return [this.instruction];
   }
 
-  public toString() {
-    return this.withComment(this.instruction.toString());
+  protected render(): string {
+    return this.instruction.toString();
   }
 }
 
@@ -441,75 +456,97 @@ class AssemblyProgram {
     this.directives = directives;
   }
 
+  /**
+   * Outputs the directives in source order.
+   *
+   * @param annotate whether to annotate each directive with the address it
+   * will be assembled at (accounting for data being moved after code).
+   */
   public toString(annotate: boolean = false): string {
-    if (annotate) {
-      let address = VM.PROGRAM_ADDR;
-      this.directives.forEach((d) => {
-        d.comment(Address.toString(address, 2));
-        address += d.size;
-      });
+    if (!annotate) {
+      return this.directives.join("\n");
     }
 
-    return this.directives.join("\n");
+    const addresses = new Map<Directive, Address>();
+    const [code, data] = this.sections();
+    let address = VM.PROGRAM_ADDR;
+    code.forEach((d) => {
+      addresses.set(d, address);
+      address += d.size;
+    });
+    address += AssemblyProgram.SENTINEL_COUNT;
+    data.forEach((d) => {
+      addresses.set(d, address);
+      address += d.size;
+    });
+
+    return this.directives
+      .map((d) => d.toString(Address.toString(addresses.get(d)!, 2)))
+      .join("\n");
   }
 
   /**
-   * Outputs the directives in their textual form; once we have sections,
-   * this will actually be useful. For now it's a hack that assumes
-   * that code is in the right order and we can just pull the data
-   * out to the end of the program.
+   * The number of HALT sentinels emitted after code, and again after data.
+   */
+  private static readonly SENTINEL_COUNT = 2;
+
+  /**
+   * Splits the program into code (everything but data) and data directives;
+   * data is placed after the code in the binary.
+   */
+  private sections(): [Directive[], DataDirective[]] {
+    const code: Directive[] = [];
+    const data: DataDirective[] = [];
+    this.directives.forEach((directive) => {
+      if (directive instanceof DataDirective) {
+        data.push(directive);
+      } else {
+        code.push(directive);
+      }
+    });
+    return [code, data];
+  }
+
+  private static sentinels(): InstructionDirective[] {
+    const sentinels: InstructionDirective[] = [];
+    for (let i = 0; i < AssemblyProgram.SENTINEL_COUNT; i++) {
+      sentinels.push(new InstructionDirective(Instruction.createOperation(Operation.HALT)));
+    }
+    return sentinels;
+  }
+
+  /**
+   * Outputs the directives in their textual form, with data moved after
+   * the code, matching the layout of the assembled binary.
    *
    * In particular, this will break if there are QLL globals with non-constant
    * initializers.
    */
   public toAssembly(): string {
-    const data = this.directives
-      .map((directive) =>
-        directive instanceof DataDirective ? directive : null
-      )
-      .filter((directive): directive is DataDirective => !!directive);
-
-    const directives = this.directives.filter((directive) => {
-      return !(directive instanceof DataDirective);
-    });
-
-    return [...directives, ...data].join("\n");
+    const [code, data] = this.sections();
+    return [...code, ...data].join("\n");
   }
 
   /**
    * Assembles the directives in the program and returns a
    * binary `Program`.
+   *
+   * The binary layout is: code, 2 HALT sentinels, data, 2 HALT sentinels.
+   * The sentinels aid in disassembly.
    */
   public assemble(): [Messages, Program | undefined] {
-    // We'll put all of the data after the code, so split them out.
-    const data = this.directives
-      .map((directive) =>
-        directive instanceof DataDirective ? directive : null
-      )
-      .filter((directive): directive is DataDirective => !!directive);
-
-    const directives = this.directives.filter((directive) => {
-      return !(directive instanceof DataDirective);
-    });
-
-    // Emit 2 halts; sentinal used to aid in decoding for now.
-    directives.push(
-      new InstructionDirective(Instruction.createOperation(Operation.HALT)),
-      new InstructionDirective(Instruction.createOperation(Operation.HALT))
-    );
+    const [code, data] = this.sections();
+    const directives: Directive[] = [
+      ...code,
+      ...AssemblyProgram.sentinels(),
+      ...data,
+      ...AssemblyProgram.sentinels(),
+    ];
 
     // Pre-assemble to collect addresses of labels and data.
     const assembler = new Assembler();
     let ip = 0;
-
-    // Find the location of all of the labels.
     directives.forEach((directive) => {
-      directive.preassemble(assembler, ip);
-      ip += directive.size;
-    });
-
-    // Add all of the data.
-    data.forEach((directive) => {
       directive.preassemble(assembler, ip);
       ip += directive.size;
     });
@@ -520,16 +557,6 @@ class AssemblyProgram {
       instructions.push(...directive.assemble(assembler));
     });
 
-    // Emit data.
-    data.forEach((directive) => {
-      instructions.push(...directive.assemble(assembler));
-    });
-
-    // Emit sentinel; these come after the program so we don't need to worry
-    // about affecting addresses.
-    instructions.push(Instruction.createOperation(Operation.HALT));
-    instructions.push(Instruction.createOperation(Operation.HALT));
-
     // If we have errors, the program isn't actually valid.
     if (assembler.errors.length) {
       return [assembler, undefined];
@@ -537,6 +564,7 @@ class AssemblyProgram {
 
     return [assembler, new Program(instructions)];
   }
+
 
   /**
    * Concatenates the given assembly programs into a single assembly program.

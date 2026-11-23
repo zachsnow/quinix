@@ -1,17 +1,36 @@
 import { Address, Immediate, Memory } from "@/lib/types";
 import { Instruction, Operation, Register } from "@/vm/instructions";
+import { VM } from "@/vm/vm";
+import { TextData } from "./assembly";
 
-const PROGRAM_BASE = 0x1000;
+const PROGRAM_BASE = VM.PROGRAM_ADDR;
 
 /**
  * Disassembles a binary program back to QASM assembly.
+ *
+ * The assembler lays out a binary as:
+ *
+ *    code, HALT, HALT, data, HALT, HALT
+ *
+ * The disassembler walks the code decoding each `constant` together with its
+ * immediate, so that an immediate word is never mistaken for an opcode, and
+ * finds the first pair of HALTs at instruction positions; that is the
+ * code/data boundary. Everything between it and the trailing 2 HALTs is data.
+ *
+ * Reassembling the output yields an identical binary for any binary the
+ * assembler produced.
  */
 class Disassembler {
   private readonly words: Uint32Array;
-  private readonly instructions: Instruction[] = [];
-  private readonly isImmediate: boolean[] = [];
   private codeEnd: number = 0;        // End of user code (before boundary halts)
-  private dataSectionStart: number = 0; // Start of data section (after boundary halts)
+  private dataStart: number = 0;      // Start of data section (after boundary halts)
+  private dataEnd: number = 0;        // End of data section (before trailing halts)
+
+  /**
+   * Addresses (absolute) referenced by `constant` instructions in code.
+   */
+  private readonly referenced: Set<number> = new Set();
+
   private readonly codeLabels: Map<number, string> = new Map();
   private readonly dataLabels: Map<number, string> = new Map();
 
@@ -23,214 +42,124 @@ class Disassembler {
    * Disassembles the binary and returns QASM text.
    */
   public disassemble(): string {
-    this.decodeInstructions();
-    this.findCodeBoundary();
+    this.findSections();
     this.collectLabels();
     return this.emit();
   }
 
-  /**
-   * First pass: decode all words into instructions, tracking which are immediates.
-   * After 2 consecutive halts, treat remaining words as data (immediates).
-   */
-  private decodeInstructions(): void {
-    let expectImmediate = false;
-    let consecutiveHalts = 0;
-    let inDataSection = false;
-
-    for (let i = 0; i < this.words.length; i++) {
-      const word = this.words[i];
-
-      // After 2 consecutive halts, everything is data
-      if (inDataSection) {
-        this.instructions.push(Instruction.createImmediate(word));
-        this.isImmediate.push(true);
-        continue;
-      }
-
-      if (expectImmediate) {
-        this.instructions.push(Instruction.createImmediate(word));
-        this.isImmediate.push(true);
-        expectImmediate = false;
-        consecutiveHalts = 0;
-        continue;
-      }
-
-      const instruction = Instruction.decode(word);
-      this.instructions.push(instruction);
-      this.isImmediate.push(instruction.immediate !== undefined);
-
-      if (instruction.operation === Operation.CONSTANT) {
-        expectImmediate = true;
-        consecutiveHalts = 0;
-      } else if (instruction.immediate === undefined && instruction.operation === Operation.HALT) {
-        consecutiveHalts++;
-        if (consecutiveHalts >= 2) {
-          inDataSection = true;
-        }
-      } else {
-        consecutiveHalts = 0;
-      }
-    }
+  private isConstant(word: number): boolean {
+    return (word >>> 24) === Operation.CONSTANT;
   }
 
   /**
-   * Find the boundary between code and data sections.
-   *
-   * The assembler adds 2 boundary halts after code and 2 trailing halts after data.
-   * When there's no data, we get 4 consecutive halts at the end.
-   *
-   * Strategy:
-   * 1. Strip exactly 2 trailing halts from the very end
-   * 2. Find 2 consecutive halts for the boundary
-   * 3. Keep any user halts before the boundary
+   * Finds the code, data, and sentinel regions of the binary.
    */
-  private findCodeBoundary(): void {
-    // Strip exactly 2 trailing halts from the end (the assembler always adds 2)
-    // Check both actual HALT instructions and immediate 0 values (which encode the same)
-    let effectiveEnd = this.instructions.length;
-    let trailingHaltsStripped = 0;
-    while (effectiveEnd > 0 && trailingHaltsStripped < 2) {
-      const inst = this.instructions[effectiveEnd - 1];
-      const isTrailingHalt = (inst.immediate === undefined && inst.operation === Operation.HALT) ||
-        (inst.immediate === 0);
-      if (isTrailingHalt) {
-        effectiveEnd--;
-        trailingHaltsStripped++;
-      } else {
+  private findSections(): void {
+    const words = this.words;
+    const n = words.length;
+
+    // Walk the code, skipping constant immediates, looking for 2 consecutive
+    // HALTs at instruction positions.
+    let boundary = -1;
+    let i = 0;
+    while (i < n) {
+      const word = words[i];
+      if (word === 0 && i + 1 < n && words[i + 1] === 0) {
+        boundary = i;
         break;
       }
+      if (this.isConstant(word)) {
+        if (i + 1 < n) {
+          this.referenced.add(words[i + 1]);
+        }
+        i += 2;
+        continue;
+      }
+      i++;
     }
 
-    // Now scan forward for 2+ consecutive halts (the boundary sentinels)
-    // Check both actual HALT instructions and immediate 0 values
-    let consecutiveHalts = 0;
-    let firstHaltIndex = -1;
-    let consecutiveBad = 0;
-
-    for (let i = 0; i < effectiveEnd; i++) {
-      const inst = this.instructions[i];
-      const isHalt = (inst.immediate === undefined && inst.operation === Operation.HALT) ||
-        (inst.immediate === 0);
-
-      // Track consecutive halts
-      if (isHalt) {
-        if (consecutiveHalts === 0) {
-          firstHaltIndex = i;
-        }
-        consecutiveHalts++;
-      } else {
-        // End of halt sequence - check if we found the boundary (need 2+)
-        if (consecutiveHalts >= 2) {
-          // Skip only the last 2 halts (boundary sentinels), keep any user halts before
-          const boundaryStart = firstHaltIndex + consecutiveHalts - 2;
-          this.codeEnd = boundaryStart;
-          this.dataSectionStart = firstHaltIndex + consecutiveHalts;
-          return;
-        }
-        consecutiveHalts = 0;
-        firstHaltIndex = -1;
-      }
-
-      // Check for bad instructions (invalid opcode or registers)
-      if (this.isBadInstruction(inst)) {
-        consecutiveBad++;
-        if (consecutiveBad >= 3) {
-          this.codeEnd = i - 2;
-          this.dataSectionStart = i - 2;
-          return;
-        }
-      } else {
-        consecutiveBad = 0;
-      }
-    }
-
-    // Check if effectiveEnd ends with 2+ halts (boundary with no data after)
-    if (consecutiveHalts >= 2) {
-      const boundaryStart = firstHaltIndex + consecutiveHalts - 2;
-      this.codeEnd = boundaryStart;
-      this.dataSectionStart = firstHaltIndex + consecutiveHalts;
+    if (boundary === -1) {
+      // Not an assembler-produced binary; treat everything as code.
+      this.codeEnd = n;
+      this.dataStart = n;
+      this.dataEnd = n;
       return;
     }
 
-    // No boundary halts found - emit everything up to effectiveEnd
-    this.codeEnd = effectiveEnd;
-    this.dataSectionStart = effectiveEnd;
+    // Trailing sentinels.
+    const tail = n >= boundary + 4 && words[n - 1] === 0 && words[n - 2] === 0 ? n - 2 : n;
+
+    // The run of zero words at the boundary consists of user HALTs at the end
+    // of code, the 2 boundary sentinels, and any leading zero data words;
+    // these produce identical binaries no matter how they are attributed. We
+    // prefer the attribution that keeps referenced data addresses as data.
+    let runEnd = boundary;
+    while (runEnd < n && words[runEnd] === 0) {
+      runEnd++;
+    }
+    let dataStart = Math.min(runEnd, tail);
+    for (let j = boundary + 2; j < dataStart; j++) {
+      if (this.referenced.has(PROGRAM_BASE + j)) {
+        dataStart = j;
+        break;
+      }
+    }
+    dataStart = Math.max(dataStart, boundary + 2);
+
+    this.codeEnd = dataStart - 2;
+    this.dataStart = dataStart;
+    this.dataEnd = Math.max(dataStart, tail);
   }
 
   /**
-   * Checks if an instruction looks invalid (likely data misinterpreted as code).
-   */
-  private isBadInstruction(inst: Instruction): boolean {
-    if (inst.immediate !== undefined) {
-      return false;
-    }
-
-    // Invalid opcode
-    if (!Operation.isValid(inst.operation)) {
-      return true;
-    }
-
-    // Invalid register numbers
-    const maxReg = Register.REGISTER_COUNT;
-    if (inst.dr !== undefined && inst.dr >= maxReg) {
-      return true;
-    }
-    if (inst.sr0 !== undefined && inst.sr0 >= maxReg) {
-      return true;
-    }
-    if (inst.sr1 !== undefined && inst.sr1 >= maxReg) {
-      return true;
-    }
-
-    return false;
-  }
-
-  /**
-   * Collect all addresses referenced by constant instructions and assign labels.
+   * Assign labels to referenced addresses that fall on an instruction in the
+   * code section or on a word in the data section.
    */
   private collectLabels(): void {
-    const referencedAddresses: Set<number> = new Set();
-
-    // Find all constant instructions and collect their immediate values
-    for (let i = 0; i < this.codeEnd - 1; i++) {
-      const inst = this.instructions[i];
-      if (inst.immediate === undefined && inst.operation === Operation.CONSTANT) {
-        const nextInst = this.instructions[i + 1];
-        if (nextInst?.immediate !== undefined) {
-          const addr = nextInst.immediate;
-          // Check if this looks like a program address
-          if (addr >= PROGRAM_BASE && addr < PROGRAM_BASE + this.words.length) {
-            referencedAddresses.add(addr);
-          }
-        }
-      }
+    const instructionStarts: Set<number> = new Set();
+    for (let i = 0; i < this.codeEnd; i += this.isConstant(this.words[i]) ? 2 : 1) {
+      instructionStarts.add(i);
+    }
+    // A label at the very end of the code.
+    if (this.codeEnd < this.dataStart) {
+      instructionStarts.add(this.codeEnd);
     }
 
-    // Assign labels based on whether address is in code or data section
-    const codeAddrs: number[] = [];
-    const dataAddrs: number[] = [];
-
-    for (const addr of referencedAddresses) {
+    const sorted = [...this.referenced].sort((a, b) => a - b);
+    for (const addr of sorted) {
       const index = addr - PROGRAM_BASE;
-      if (index < this.codeEnd) {
-        codeAddrs.push(addr);
-      } else {
-        dataAddrs.push(addr);
+      if (instructionStarts.has(index)) {
+        this.codeLabels.set(addr, `@L${this.codeLabels.size}`);
+      } else if (index >= this.dataStart && index < this.dataEnd) {
+        this.dataLabels.set(addr, `@D${this.dataLabels.size}`);
       }
     }
+  }
 
-    // Sort and assign labels
-    codeAddrs.sort((a, b) => a - b);
-    dataAddrs.sort((a, b) => a - b);
-
-    codeAddrs.forEach((addr, i) => {
-      this.codeLabels.set(addr, `@L${i}`);
-    });
-
-    dataAddrs.forEach((addr, i) => {
-      this.dataLabels.set(addr, `@D${i}`);
-    });
+  /**
+   * Decodes the given word as an instruction, if it has a faithful textual
+   * representation.
+   */
+  private decode(word: number): Instruction | undefined {
+    const decoded = Instruction.decode(word);
+    if (decoded.immediate !== undefined) {
+      return undefined;
+    }
+    const specification = Operation.specifications[decoded.operation];
+    const instruction = Instruction.createOperation(
+      decoded.operation,
+      specification.d ? decoded.dr : undefined,
+      specification.s0 ? decoded.sr0 : undefined,
+      specification.s1 ? decoded.sr1 : undefined,
+    );
+    const registers = [instruction.dr, instruction.sr0, instruction.sr1];
+    if (registers.some((r) => r !== undefined && r >= Register.REGISTER_COUNT)) {
+      return undefined;
+    }
+    if (instruction.encode() !== word) {
+      return undefined;
+    }
+    return instruction;
   }
 
   /**
@@ -238,78 +167,57 @@ class Disassembler {
    */
   private emit(): string {
     const lines: string[] = [];
+    const words = this.words;
 
     // Emit code section (excluding boundary halts - assembler will add them)
     let i = 0;
     while (i < this.codeEnd) {
       const addr = PROGRAM_BASE + i;
-      const inst = this.instructions[i];
+      const word = words[i];
 
-      // Emit label if this address has one
       const label = this.codeLabels.get(addr);
       if (label) {
         lines.push(this.formatLine(`${label}:`, addr));
       }
 
-      // Handle constant instruction: merge with following immediate
-      if (inst.immediate === undefined && inst.operation === Operation.CONSTANT) {
-        const nextInst = this.instructions[i + 1];
-        const immValue = nextInst?.immediate;
-        const immLabel = immValue !== undefined
-          ? (this.codeLabels.get(immValue) || this.dataLabels.get(immValue))
-          : undefined;
-        const valueStr = immLabel || Immediate.toString(immValue ?? 0);
-        lines.push(this.formatLine(`constant ${Register.toString(inst.dr!)} ${valueStr}`, addr));
-        i += 2; // Skip both constant and immediate
+      const instruction = this.decode(word);
+      if (instruction && instruction.operation === Operation.CONSTANT) {
+        const value = words[i + 1] ?? 0;
+        const valueStr = this.codeLabels.get(value) ?? this.dataLabels.get(value) ?? Immediate.toString(value);
+        lines.push(this.formatLine(`constant ${Register.toString(instruction.dr!)} ${valueStr}`, addr));
+        i += 2;
         continue;
       }
 
-      // Regular instruction
-      lines.push(this.formatLine(inst.toString(), addr));
+      if (instruction) {
+        lines.push(this.formatLine(instruction.toString(), addr));
+      } else {
+        // No textual representation; the output will not reassemble faithfully.
+        lines.push(this.formatLine(`; invalid instruction ${Immediate.toString(word)}`, addr));
+      }
       i++;
     }
-
-    // Find end of data section (exclude trailing halt sentinels)
-    let dataEnd = this.instructions.length;
-    while (dataEnd > this.dataSectionStart) {
-      const inst = this.instructions[dataEnd - 1];
-      const value = inst.immediate ?? inst.encode();
-      if (value === 0) {
-        dataEnd--;
-      } else {
-        break;
-      }
+    const endLabel = this.codeLabels.get(PROGRAM_BASE + this.codeEnd);
+    if (endLabel) {
+      lines.push(this.formatLine(`${endLabel}:`, PROGRAM_BASE + this.codeEnd));
     }
 
     // Emit data section
-    let nextUnreferencedLabel = 0;
-    i = this.dataSectionStart;
-    while (i < dataEnd) {
+    let unreferenced = 0;
+    i = this.dataStart;
+    while (i < this.dataEnd) {
       const addr = PROGRAM_BASE + i;
-      let label = this.dataLabels.get(addr);
-      if (!label) {
-        // Generate unique label for unreferenced data
-        while (this.dataLabels.has(PROGRAM_BASE + nextUnreferencedLabel) ||
-          [...this.dataLabels.values()].includes(`@U${nextUnreferencedLabel}`)) {
-          nextUnreferencedLabel++;
-        }
-        label = `@U${nextUnreferencedLabel}`;
-        nextUnreferencedLabel++;
-      }
+      const label = this.dataLabels.get(addr) ?? `@U${unreferenced++}`;
 
-      // Try to detect a string
       const stringResult = this.tryParseString(i);
       if (stringResult) {
         const [text, consumed] = stringResult;
-        lines.push(this.formatLine(`data ${label} '${this.escapeString(text)}'`, addr));
+        lines.push(this.formatLine(`data ${label} '${TextData.escape(text)}'`, addr));
         i += consumed;
         continue;
       }
 
-      // Otherwise emit as immediate
-      const inst = this.instructions[i];
-      const value = inst.immediate ?? inst.encode();
-      lines.push(this.formatLine(`data ${label} ${Immediate.toString(value)}`, addr));
+      lines.push(this.formatLine(`data ${label} ${Immediate.toString(words[i])}`, addr));
       i++;
     }
 
@@ -323,12 +231,7 @@ class Disassembler {
    * String literals are stored as Pascal strings: [length][codepoints...]
    */
   private tryParseString(startIndex: number): [string, number] | undefined {
-    if (startIndex + 1 > this.instructions.length) {
-      return undefined;
-    }
-
-    const lengthInst = this.instructions[startIndex];
-    const length = lengthInst.immediate ?? lengthInst.encode();
+    const length = this.words[startIndex];
 
     // Sanity check: reasonable string length
     if (length === 0 || length > 10000) {
@@ -336,16 +239,16 @@ class Disassembler {
     }
 
     // Check we have enough words
-    if (startIndex + 1 + length > this.instructions.length) {
+    if (startIndex + 1 + length > this.dataEnd) {
       return undefined;
     }
 
-    // Check all codepoints are printable
+    // Check all codepoints are printable, and that no label points into
+    // the middle of the string.
     const codepoints: number[] = [];
-    for (let i = 0; i < length; i++) {
-      const inst = this.instructions[startIndex + 1 + i];
-      const cp = inst.immediate ?? inst.encode();
-      if (!this.isPrintable(cp)) {
+    for (let i = startIndex + 1; i < startIndex + 1 + length; i++) {
+      const cp = this.words[i];
+      if (!this.isPrintable(cp) || this.dataLabels.has(PROGRAM_BASE + i)) {
         return undefined;
       }
       codepoints.push(cp);
@@ -368,18 +271,6 @@ class Disassembler {
       return true;
     }
     return false;
-  }
-
-  /**
-   * Escape a string for QASM output.
-   */
-  private escapeString(s: string): string {
-    return s
-      .replace(/\\/g, "\\\\")
-      .replace(/'/g, "\\'")
-      .replace(/\n/g, "\\n")
-      .replace(/\t/g, "\\t")
-      .replace(/\r/g, "\\r");
   }
 
   /**

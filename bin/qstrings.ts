@@ -12,7 +12,7 @@ import { parseArguments } from "@server/cli";
 interface Options {
   binary: string;
   minLength: string;
-  inline: boolean;
+  "no-inline": boolean;
 }
 
 const argv = parseArguments<Options>(
@@ -27,10 +27,10 @@ const argv = parseArguments<Options>(
         type: "string",
         default: "4",
       },
-      inline: {
-        describe: "also detect inline string initialization code",
+      "no-inline": {
+        describe: "skip detection of inline string initialization code",
         type: "boolean",
-        default: true,
+        default: false,
       },
     },
     positional: {
@@ -221,7 +221,7 @@ function main(): number {
 
   findDataStrings(memory);
 
-  if (argv.inline) {
+  if (!argv["no-inline"]) {
     findInlineStrings(memory);
   }
 

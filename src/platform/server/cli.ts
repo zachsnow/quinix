@@ -193,15 +193,55 @@ function isValidTarget(target: string): target is Target {
   return VALID_TARGETS.includes(target as Target);
 }
 
-// Resolve the root directory (where shared/, bare/, user/ live).
-function resolveRoot(): string {
-  // This file is at src/platform/server/cli.ts, so root is 3 levels up.
-  // Use import.meta.dir (bun) to get the directory of this file.
-  const rootPath = path.resolve(import.meta.dir, "../../..");
-  if (!fs.existsSync(path.join(rootPath, "package.json"))) {
-    throw new InternalError("unable to locate project root");
+// Whether the given directory is the project root.
+function isRoot(dir: string): boolean {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8"));
+    return pkg.name === "quinix";
+  } catch {
+    return false;
   }
-  return rootPath;
+}
+
+// Walks up from the given directory looking for the project root.
+function findRoot(start: string): string | undefined {
+  let dir = path.resolve(start);
+  while (true) {
+    if (isRoot(dir)) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) {
+      return undefined;
+    }
+    dir = parent;
+  }
+}
+
+// Resolve the root directory (where shared/, bare/, user/ live).
+//
+// Looks upward from this module (src/platform/server/ when run from source,
+// build/ when bundled), then from the running script, then from the
+// working directory. `QUINIX_ROOT` overrides the search.
+function resolveRoot(): string {
+  const candidates = [
+    process.env.QUINIX_ROOT,
+    import.meta.dir,
+    process.argv[1] && fs.existsSync(process.argv[1])
+      ? path.dirname(fs.realpathSync(process.argv[1]))
+      : undefined,
+    process.cwd(),
+  ];
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue;
+    }
+    const root = findRoot(candidate);
+    if (root) {
+      return root;
+    }
+  }
+  throw new InternalError("unable to locate project root; set QUINIX_ROOT");
 }
 
 // Get all files with the given extension from a directory.

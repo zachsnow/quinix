@@ -3,30 +3,25 @@
  * Performance benchmark harness for Quinix VM.
  * Compiles and runs a QLL program, reporting timing and instruction counts.
  */
-import fs from "fs";
 import path from "path";
 
-import { logger } from "@/lib/logger";
 import { Memory } from "@/lib/types";
-import { LowLevelProgram } from "@/lowlevel/lowlevel";
-import { AssemblyProgram } from "@/assembly/assembly";
-import { getTargetIncludes, parseArguments } from "@server/cli";
+// Load the VM before the server peripherals (which extend VM peripherals).
+import { VM } from "@/vm/vm";
+import { ClockPeripheral, Peripheral, TimerPeripheral } from "@/vm/peripherals";
+import { parseArguments } from "@server/cli";
 import {
   DebugBreakPeripheral,
   DebugOutputPeripheral,
 } from "@server/peripherals";
-import { ClockPeripheral, Peripheral, TimerPeripheral } from "@/vm/peripherals";
-import { VM } from "@/vm/vm";
-import { readFiles } from "@server/fs";
-
-const log = logger("qbench");
+import { BuildError, buildQLLFiles } from "./lib/toolchain";
 
 interface Options {
   file: string;
-  iterations: number;
-  warmup: number;
+  iterations: string;
+  warmup: string;
   mmu: boolean;
-  pages: number;
+  pages: string;
 }
 
 const argv = parseArguments<Options>(
@@ -107,63 +102,42 @@ async function runOnce(binary: Memory, options: RunOptions): Promise<BenchResult
   return { cycles, timeMs, cyclesPerSecond, exitCode };
 }
 
-async function compileAndAssemble(file: string): Promise<Memory> {
-  // Get auto-include files for bare target
-  const autoIncludes = getTargetIncludes("bare", ".qll");
-  const filenames = [...autoIncludes, file];
-
-  // Parse QLL programs
-  const programTexts = await readFiles(filenames);
-  const programs: LowLevelProgram[] = programTexts.map((programText, i) => {
-    return LowLevelProgram.parse(programText, filenames[i]);
-  });
-  const program = LowLevelProgram.concat(programs);
-
-  // Typecheck
-  const messages = program.typecheck();
-  if (messages.errors.length) {
-    throw new Error(`Typecheck failed:\n${messages}`);
+function parseCount(name: string, value: string, min: number): number {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min) {
+    throw new Error(`--${name} must be an integer >= ${min}, got ${value}`);
   }
-
-  // Compile to assembly
-  const module = path.basename(file, path.extname(file));
-  const assemblyProgram = program.compile(module);
-
-  // Get auto-include assembly files for bare target
-  const asmAutoIncludes = getTargetIncludes("bare", ".qasm");
-  const asmTexts = await readFiles(asmAutoIncludes);
-  const asmPrograms: AssemblyProgram[] = asmTexts.map((text, i) => {
-    return AssemblyProgram.parse(text, asmAutoIncludes[i]);
-  });
-
-  // Combine: auto-includes first, then compiled program
-  const combined = AssemblyProgram.concat([...asmPrograms, assemblyProgram]);
-
-  // Assemble to binary
-  const [asmMessages, binaryProgram] = combined.assemble();
-  if (!binaryProgram) {
-    throw new Error(`Assembly failed:\n${asmMessages}`);
-  }
-
-  return binaryProgram.encode();
+  return n;
 }
 
 async function main(): Promise<number> {
   const file = argv.file;
-  const iterations = parseInt(argv.iterations as unknown as string, 10);
-  const warmup = parseInt(argv.warmup as unknown as string, 10);
+  let iterations: number;
+  let warmup: number;
+  let mmuPages: number;
+  try {
+    iterations = parseCount("iterations", argv.iterations, 1);
+    warmup = parseCount("warmup", argv.warmup, 0);
+    mmuPages = parseCount("pages", argv.pages, 1);
+  } catch (e: any) {
+    console.error(`error: ${e.message}`);
+    return 1;
+  }
   const enableMmu = argv.mmu;
-  const mmuPages = parseInt(argv.pages as unknown as string, 10);
 
   // Compile
   const mmuInfo = enableMmu ? ` (MMU enabled, ${mmuPages} pages)` : "";
   console.log(`Compiling ${file}...${mmuInfo}`);
   let binary: Memory;
   try {
-    binary = await compileAndAssemble(file);
+    const module = path.basename(file, path.extname(file));
+    binary = (await buildQLLFiles([file], "bare", module)).binary;
   } catch (e: any) {
-    console.error(e.message);
-    return 1;
+    if (e instanceof BuildError) {
+      console.error(e.message);
+      return 1;
+    }
+    throw e;
   }
   console.log(`Binary size: ${binary.length * 4} bytes\n`);
 

@@ -4,9 +4,8 @@ import path from "path";
 
 import { logger } from "@/lib/logger";
 import { InternalError } from "@/lib/util";
-import { LowLevelProgram } from "@/lowlevel/lowlevel";
-import { getTargetIncludes, isValidTarget, parseArguments } from "@server/cli";
-import { readFiles } from "@server/fs";
+import { isValidTarget, parseArguments } from "@server/cli";
+import { compileQLLFiles, formatSyntaxError } from "./lib/toolchain";
 
 const log = logger("qllc");
 
@@ -65,33 +64,19 @@ async function main(): Promise<number | undefined> {
     process.exit(1);
   }
 
-  // Get auto-include files based on target.
-  const autoIncludes = getTargetIncludes(argv.target, ".qll");
-
-  // Parse programs and combine (auto-includes first, then user files).
-  const filenames = [...autoIncludes, ...argv.files];
-  const programTexts = await readFiles(filenames);
-  const programs: LowLevelProgram[] = programTexts.map((programText, i) => {
-    return LowLevelProgram.parse(programText, filenames[i]);
-  });
-  const program = LowLevelProgram.concat(programs);
-
-  // Typecheck.
-  const messages = program.typecheck();
+  // Parse (auto-includes first, then user files), typecheck, and compile.
+  const module =
+    argv.module || path.basename(argv.output, path.extname(argv.output));
+  const { messages, assembly: assemblyProgram } = await compileQLLFiles(argv.files, argv.target, module);
   if (messages.length) {
     process.stderr.write(`${messages}\n`);
   }
-  if (messages.errors.length) {
+  if (!assemblyProgram) {
     return -1;
   }
   if (argv.strict && messages.warnings.length) {
     return -1;
   }
-
-  // Compile.
-  const module =
-    argv.module || path.basename(argv.output, path.extname(argv.output));
-  const assemblyProgram = program.compile(module);
   log.debug(`compiled:\n${assemblyProgram}\n`);
 
   // Emit compiled code.
@@ -108,9 +93,7 @@ main()
       console.error(`error: ${e.message}\n${e.stack}`);
     } else if (e.location) {
       // Syntax error.
-      console.error(
-        `error: ${e.location.filename}(${e.location.start.line})[${e.location.start.column}]: ${e.message}`
-      );
+      console.error(`error: ${formatSyntaxError(e)}`);
     } else {
       // Uknown error.
       console.error(`error: unknown: ${e}\n${e.stack}`);

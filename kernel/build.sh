@@ -1,10 +1,15 @@
+#!/usr/bin/env bash
 set -euo pipefail
 
+cd "$(dirname "$0")"
+
+# By default, run the tools from source; with --compiled, use the bundled
+# tools produced by ../build.sh.
 QLLC_PATH="../bin/qllc.ts"
 QASM_PATH="../bin/qasm.ts"
 if [ "${1-}" == "--compiled" ]; then
-  QLLC_PATH="../build/bin/qllc.js"
-  QASM_PATH="../build/bin/qasm.js"
+  QLLC_PATH="../build/qllc"
+  QASM_PATH="../build/qasm"
 fi
 
 echo "Compiling kernel..."
