@@ -434,7 +434,7 @@ namespace shell {
 
   function cmd_verbose(args: byte[], args_len: byte): void {
     if (str_eq_n("on", args, args_len)) {
-      kernel::verbose = false;
+      kernel::verbose = true;
       std::console::print("Verbose mode on.\n");
     } else if (str_eq_n("off", args, args_len)) {
       kernel::verbose = false;

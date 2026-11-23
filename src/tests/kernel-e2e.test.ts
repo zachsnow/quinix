@@ -532,6 +532,16 @@ describe('Kernel: end-to-end', () => {
     expect(run.output).toContain('child done: xyz');
   });
 
+  test('verbose on/off/toggle', async () => {
+    const run = await runKernel(baseDisk(), ['verbose on', 'verbose', 'verbose off', 'verbose']);
+    const out = run.output;
+    // `on` enables, the bare toggle then disables, `off` disables, and the toggle enables.
+    expect(count(out, 'Verbose mode on.')).toBe(2);
+    expect(count(out, 'Verbose mode off.')).toBe(2);
+    expect(out.indexOf('Verbose mode on.')).toBeLessThan(out.indexOf('Verbose mode off.'));
+    expect(run.result).toBe(0);
+  });
+
   test('shell resolves paths relative to the working directory', async () => {
     const disk = baseDisk().addProgram('/bin/hello', HELLO);
     const longPath = '/' + 'a'.repeat(80);
