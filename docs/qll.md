@@ -324,7 +324,7 @@ var p: * byte = <unsafe * byte>address;
 var x = arr[unsafe i];
 
 // Unsafe pointer arithmetic
-var next = <unsafe * byte>(<byte>p + 1);
+var next = <unsafe * byte>(<unsafe byte>p + 1);
 ```
 
 ## Type Aliases
