@@ -56,7 +56,6 @@ class Stats {
   public steps = 0;
   public interruptsHandled = 0;
   public interruptsIgnored = 0;
-  public waited = false;
 
   public start?: Date;
   public stop?: Date;
@@ -64,6 +63,8 @@ class Stats {
   public reset() {
     this.cycles = 0;
     this.steps = 0;
+    this.interruptsHandled = 0;
+    this.interruptsIgnored = 0;
     this.start = undefined;
     this.stop = undefined;
   }
@@ -79,7 +80,6 @@ class Stats {
       ["steps", this.steps],
       ["interrupts handled", this.interruptsHandled],
       ["interrupts ignored", this.interruptsIgnored],
-      ["waited?", this.waited],
     ]
       .map(([stat, v]) => {
         return `${stat}: ${v}`;
@@ -156,7 +156,6 @@ type VMOptions = {
   peripheralFrequency?: number;
   peripherals?: Peripheral[];
   debug?: boolean;
-  mmu?: MMU;
   enableMmu?: boolean;  // Enable MMU with identity mapping
   mmuPages?: number;    // Number of pages to split memory into (default: 1)
   breakpoints?: Breakpoint[];
@@ -306,6 +305,13 @@ class VM {
 
     if (this.state.faulting) {
       throw new Error(`fault: double fault: ${message}`);
+    }
+
+    // Without a mapped fault handler the machine cannot continue.
+    const handlerCount = this.memory[this.INTERRUPT_TABLE_COUNT_ADDR];
+    const handler = this.memory[this.INTERRUPT_TABLE_ENTRIES_ADDR + Interrupt.FAULT];
+    if (Interrupt.FAULT > handlerCount || handler === 0x0) {
+      throw new Error(`fault: unhandled fault: ${message}`);
     }
 
     this.state.faulting = true;
@@ -606,12 +612,14 @@ class VM {
     const pageCount = this.mmuPageCount;
     const pageSize = Math.floor(this.memorySize / pageCount);
 
-    // Use a reserved area for the page table (0x0080 - 0x01FF)
-    const pageTableSize = 1 + pageCount * 4;
-    if (pageTableSize > 0x180) {
-      throw new Error(`Too many MMU pages: ${pageCount} (max ~95)`);
-    }
+    // Use the reserved area between the interrupt table and the interrupt
+    // handler code (0x0080 - 0x00FF) for the page table.
     const pageTableBase = 0x0080;
+    const pageTableSize = 1 + pageCount * 4;
+    const maxPages = Math.floor((this.INTERRUPT_HANDLERS_ADDR - pageTableBase - 1) / 4);
+    if (pageTableBase + pageTableSize > this.INTERRUPT_HANDLERS_ADDR) {
+      throw new Error(`Too many MMU pages: ${pageCount} (max ${maxPages})`);
+    }
 
     // Set up page entries mapping memory as identity
     this.memory[pageTableBase] = pageCount;

@@ -351,6 +351,41 @@ describe("Integration: interrupt lifecycle", () => {
     expect(vm.stats.interruptsHandled).toBe(1);
   });
 
+  test("stats: interrupt counters reset between runs", async () => {
+    const assembled = assembleQASM(`
+      ; Handler at 0x500: constant r5 0 / int r5 (return)
+      constant r10 0x500
+      constant r11 0x05050000
+      store r10 r11
+      constant r10 0x501
+      constant r11 0
+      store r10 r11
+      constant r10 0x502
+      constant r11 0x01000500
+      store r10 r11
+
+      constant r1 0x01
+      load r3 r1
+      constant r4 0x2
+      add r3 r3 r4
+      constant r2 0x500
+      store r3 r2
+      constant r1 0x44
+      constant r2 0x2
+      store r1 r2
+
+      constant r1 2
+      int r1
+      halt
+    `);
+    expect(assembled.success).toBe(true);
+
+    const vm = new VM({ cycles: 1000 });
+    await vm.run(assembled.binary!);
+    await vm.run(assembled.binary!);
+    expect(vm.stats.interruptsHandled).toBe(1);
+  });
+
   test("WAIT: cycle limit is enforced while waiting", async () => {
     const assembled = assembleQASM(`
       wait

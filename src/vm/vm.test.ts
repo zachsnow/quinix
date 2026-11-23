@@ -1050,3 +1050,18 @@ describe("VM", () => {
     });
   });
 });
+
+describe("VM machine checks", () => {
+  test("unmapped fault handler reports an unhandled fault, not a double fault", async () => {
+    const vm = new VM({ cycles: 100 });
+    // 0xFFFFFFFF is an invalid instruction; no fault handler is mapped.
+    await expect(vm.run(Uint32Array.from([0xFFFFFFFF]))).rejects.toThrow(/unhandled fault/);
+  });
+
+  test("identity MMU page table may not overlap interrupt handler code", async () => {
+    await expect(new VM({ enableMmu: true, mmuPages: 32 }).run(Uint32Array.from([0])))
+      .rejects.toThrow(/Too many MMU pages: 32 \(max 31\)/);
+    await expect(new VM({ enableMmu: true, mmuPages: 31 }).run(Uint32Array.from([0])))
+      .resolves.toBe(0);
+  });
+});
