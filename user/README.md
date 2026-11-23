@@ -8,7 +8,7 @@ syscall interface, allocator binding, and entrypoint for user programs.
 ## Files
 
 - `lib.qll` - OS interface: file handles, syscall wrappers, I/O functions
-- `alloc.qll` - Binds the shared allocator with heap at `0x3000` (virtual address)
+- `alloc.qll` - Binds the shared allocator to the heap whose virtual address the kernel passes in `r34`
 - `console.qll` - Console I/O via syscalls
 - `display.qll` - Display and keyboard interface via syscalls
 - `wait.qll` - Busy-wait helpers
@@ -17,7 +17,7 @@ syscall interface, allocator binding, and entrypoint for user programs.
 
 ## Allocator
 
-The `alloc.qll` binds `shared/alloc.qll` by setting `std::heap = 0x3000` (the usermode virtual heap address) and exporting `system::alloc`/`system::dealloc` for `new`/`delete` support.
+The `alloc.qll` binds `shared/alloc.qll` by setting `std::heap` to the heap base provided by the kernel (`r34`, stored by `entrypoint.qasm` before global initialization) and exporting `system::alloc`/`system::dealloc` for `new`/`delete` support.
 
 ## Building usermode programs
 

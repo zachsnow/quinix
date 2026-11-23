@@ -14,7 +14,7 @@ The Quinix operating system kernel.
 ## Code Layout
 
 - `kernel.qll` - Entry point, initialization, panic handling
-- `alloc.qll` - Binds the shared allocator with heap at `0x10000`
+- `alloc.qll` - Binds the shared allocator with heap at `0x20000`
 - `peripherals.qll` - Hardware peripheral discovery (timer, debug I/O, disk, clock, display, keyboard)
 - `memory.qll` - Physical memory allocation, page tables (up to 8 pages per process)
 - `process.qll` - Process management (with display cleanup on exit)
@@ -28,4 +28,4 @@ The Quinix operating system kernel.
 
 ## Allocator
 
-The `alloc.qll` binds `shared/alloc.qll` by setting `std::heap = 0x10000` (the kernel heap region) and exporting `system::alloc`/`system::dealloc` for `new`/`delete` support.
+The `alloc.qll` binds `shared/alloc.qll` by setting `std::heap = 0x20000` (the kernel heap region) and exporting `system::alloc`/`system::dealloc` for `new`/`delete` support.
