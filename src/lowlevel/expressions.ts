@@ -2592,6 +2592,10 @@ class SliceExpression extends SuffixExpression {
         ]);
       }
 
+      // Bounds check: lo <= hi <= len.
+      compiler.emitOrderCheck(loR, hiR, 'slice lo <= hi');
+      compiler.emitOrderCheck(hiR, origLenR, 'slice hi <= len');
+
       // Compute length = hi - lo.
       compiler.emit([
         new InstructionDirective(Instruction.createOperation(Operation.SUB, lr, hiR, loR)).comment('slice length = hi - lo'),
@@ -2643,6 +2647,10 @@ class SliceExpression extends SuffixExpression {
           new InstructionDirective(Instruction.createOperation(Operation.MOV, hiR, origLenR)).comment('slice hi default len'),
         ]);
       }
+
+      // Bounds check: lo <= hi <= cap.
+      compiler.emitOrderCheck(loR, hiR, 'slice lo <= hi');
+      compiler.emitOrderCheck(hiR, origCapR, 'slice hi <= cap');
 
       // Compute length = hi - lo.
       compiler.emit([

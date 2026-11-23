@@ -806,6 +806,31 @@ class Compiler {
   }
 
   /**
+   * Emits a check that `lr <= hr` (unsigned), halting with a bounds error
+   * otherwise. Used for slice expressions `a[lo:hi]`.
+   *
+   * @param lr the register holding the lower value.
+   * @param hr the register holding the upper value.
+   */
+  public emitOrderCheck(lr: Register, hr: Register, comment: string = ''): void {
+    const tr = this.allocateRegister();
+    const er = this.allocateRegister();
+    const endRef = this.generateReference('order_check_end');
+
+    this.emit([
+      new InstructionDirective(Instruction.createOperation(Operation.GT, tr, lr, hr)).comment(comment),
+      new ConstantDirective(er, new ReferenceConstant(endRef)),
+      new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, tr, er)),
+      new ConstantDirective(Compiler.RET, new ImmediateConstant(Compiler.BOUNDS_ERROR)).comment('bounds error'),
+      new InstructionDirective(Instruction.createOperation(Operation.HALT)),
+      new LabelDirective(endRef),
+    ]);
+
+    this.deallocateRegister(er);
+    this.deallocateRegister(tr);
+  }
+
+  /**
    * Emits a check that the new length for an array fits within
    * the array's capacity.
    *
