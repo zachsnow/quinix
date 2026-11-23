@@ -663,6 +663,24 @@ class VM {
     return false;
   }
 
+  /**
+   * Whether any register operand used by `operation` names a register that
+   * does not exist (> ip). Unused operand fields are ignored.
+   */
+  private static usesInvalidRegister(
+    operation: Operation,
+    dr: number,
+    sr0: number,
+    sr1: number
+  ): boolean {
+    const spec = Operation.specifications[operation];
+    return (
+      (spec.d && dr > Register.IP) ||
+      (spec.s0 && sr0 > Register.IP) ||
+      (spec.s1 && sr1 > Register.IP)
+    );
+  }
+
   private tickPeripherals(): void {
     const cycles = this.stats.cycles;
     for (const mapping of this.mappedPeripherals) {
@@ -976,7 +994,11 @@ class VM {
       // Register fields are 8 bits but only r0-r63 and ip (64) exist. Adding
       // 63 maps valid indices 0-64 to 63-127 and invalid indices 65-255 to
       // 128-318, so a single mask test of bits 7-8 checks all three fields.
-      if (((dr + 63) | (sr0 + 63) | (sr1 + 63)) & 0x180) {
+      // Only operand fields the operation actually uses are validated.
+      if (
+        ((dr + 63) | (sr0 + 63) | (sr1 + 63)) & 0x180 &&
+        VM.usesInvalidRegister(operation, dr, sr0, sr1)
+      ) {
         this.fault(
           FaultReason.INVALID_INSTRUCTION,
           `${Address.toString(virtualIp)}: invalid register in instruction: ${Immediate.toString(encoded)}`
