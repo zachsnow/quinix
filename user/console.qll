@@ -4,7 +4,8 @@ namespace std::console {
     return lib::print(s) >= 0;
   }
 
-  function input(buffer: string): bool {
-    return lib::input(buffer) >= 0;
+  // Returns the number of characters read, or -1 on error.
+  function input(buffer: string): byte {
+    return <byte>lib::input(buffer);
   }
 }
