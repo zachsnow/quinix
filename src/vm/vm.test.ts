@@ -465,6 +465,22 @@ describe("VM", () => {
       expect(vm.dump(displayBase, 1)[0]).toBe(0x00);
     });
 
+    test("FLIP with out-of-range framebuffer sets ERROR", async () => {
+      let rendererCalled = false;
+      const renderer = () => { rendererCalled = true; };
+
+      const display = new DisplayPeripheral(4, 2, renderer);
+      const vm = new VM({ size: 0x4000, peripherals: [display] });
+
+      // 8 pixels starting 4 words before the end of physical memory.
+      const displayBase = 0x300;
+      const program = new Program(createDisplayTestProgram(displayBase, 0x3FFC, []));
+      await vm.run(program.encode());
+
+      expect(rendererCalled).toBe(false);
+      expect(vm.dump(displayBase, 1)[0]).toBe(0xFF);
+    });
+
     test("FLIP with null pointer does not call renderer", async () => {
       let rendererCalled = false;
       const renderer = () => { rendererCalled = true; };

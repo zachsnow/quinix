@@ -468,6 +468,12 @@ class DisplayPeripheral extends Peripheral {
         const height = this.mapping.view[this.HEIGHT_ADDR];
         const pixelCount = width * height;
 
+        // The framebuffer must lie entirely within physical memory.
+        if (pixelCount === 0 || pointer + pixelCount > this.vm.physicalMemorySize) {
+          this.mapping.view[this.CONTROL_ADDR] = this.ERROR;
+          return;
+        }
+
         // Read framebuffer from physical memory using dump view
         const framebuffer = this.vm.dump(pointer, pixelCount);
         const pixels = new Uint32Array(pixelCount);

@@ -477,6 +477,13 @@ class VM {
     this.state.registers[Register.IP] = VM.PROGRAM_ADDR;
   }
 
+  /**
+   * The size of physical memory, in words.
+   */
+  public get physicalMemorySize(): number {
+    return this.memorySize;
+  }
+
   public dump(address: Address, length: number) {
     return this.memory.createView(address, length);
   }
