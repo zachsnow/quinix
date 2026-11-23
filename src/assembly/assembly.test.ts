@@ -198,10 +198,10 @@ describe("Relative jumps", () => {
 
   test("rjz taken vs not-taken", async () => {
     // When r0=0, rjz should jump; when r0!=0, it should not.
-    // Taken: r0=0, offset=2 skips constant r0 0xFF to reach halt.
+    // Taken: r0=0, offset=3 (constant is 2 words) skips constant r0 0xFF to reach halt.
     const taken = await runQASM(`
       constant r0 0
-      constant r1 2
+      constant r1 3
       rjz r0 r1
       constant r0 0xFF
       halt
