@@ -1176,13 +1176,33 @@ class FunctionCompiler extends StorageCompiler {
 
   protected epilogue(): Directive[] {
     const r = this.allocateRegister();
+
+    // At the return label SP points at the saved frame start, directly
+    // below the callee-save registers (pushed in ascending order).
+    const restoreCalleeSaveRegisters: Directive[] = [];
+    const calleeSave = this.registers.calleeSave;
+    if (calleeSave.length) {
+      restoreCalleeSaveRegisters.push(...this.pop(r, 'pop frame start'));
+      [...calleeSave].reverse().forEach((cr) => {
+        restoreCalleeSaveRegisters.push(...this.pop(cr, 'pop callee-save register'));
+      });
+      restoreCalleeSaveRegisters.push(
+        new InstructionDirective(Instruction.createOperation(Operation.MOV, Compiler.SP, r)).comment('restore sp'),
+      );
+    }
+    else {
+      restoreCalleeSaveRegisters.push(
+        new InstructionDirective(Instruction.createOperation(Operation.LOAD, Compiler.SP, Compiler.SP)).comment('restore sp'),
+      );
+    }
+
     const directives: Directive[] = [
       // This is the label that return statements within the function jump to.
       new LabelDirective(this.createReference('return')),
 
-      // Deallocate storage; this deallocates all callee save registers, temporary storage,
-      // local storage.
-      new InstructionDirective(Instruction.createOperation(Operation.LOAD, Compiler.SP, Compiler.SP)).comment('restore sp'),
+      // Restore callee-save registers and deallocate storage (callee-save area,
+      // temporary storage, local storage).
+      ...restoreCalleeSaveRegisters,
 
       // Recover return-to address.
       ...this.pop(r, 'pop return address'),
