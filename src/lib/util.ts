@@ -74,6 +74,15 @@ class SymbolTable<T> {
   }
 
   /**
+   * Determines whether *this* table (ignoring parents) defines the identifier.
+   *
+   * @param identifier the identifier to check the presence of.
+   */
+  public hasOwn(identifier: string): boolean {
+    return this.symbols[identifier] !== undefined;
+  }
+
+  /**
    * Determines whether this table contains the fully qualified identifier.
    *
    * @param qualifiedIdentifier the fully qualified identifier to check the presence of.

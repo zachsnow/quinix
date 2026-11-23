@@ -164,6 +164,10 @@ class VarStatement extends Statement {
     //
     // Update the symbol table so subsequent statements in this block
     // (and in nested blocks) can use it.
+    if (context.symbolTable.hasOwn(this.identifier)) {
+      this.error(context, `duplicate definition of ${this.identifier}`);
+      return;
+    }
     this.identity = context.symbolTable.set(this.identifier, new TypedStorage(this.inferredType, 'local'));
   }
 

@@ -500,8 +500,11 @@ class FunctionDeclaration extends BaseValueDeclaration {
     // we can handle shadowing.
     const nestedContext = context.recordReferences().extend(context.symbolTable.extend());
     this.parameterIdentities = this.parameters.map((parameter) => {
-      const identity = nestedContext.symbolTable.set(parameter.identifier, new TypedStorage(parameter.type, 'parameter'));
-      return identity;
+      // Duplicate parameters are reported above; keep the first.
+      if (nestedContext.symbolTable.hasOwn(parameter.identifier)) {
+        return nestedContext.symbolTable.get(parameter.identifier).identity;
+      }
+      return nestedContext.symbolTable.set(parameter.identifier, new TypedStorage(parameter.type, 'parameter'));
     });
     nestedContext.symbolTable.set('return', new TypedStorage(this.returnType, 'local'));
 
