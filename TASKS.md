@@ -176,3 +176,6 @@ Results of a full-repo review (2026-11-22), prioritized by impact.
 - [x] **F2** `kernel::support::wait` fell through to `halt` once WAIT resumed after interrupts; it now loops.
 - [x] **F3** `rjz-taken` tests jumped into the immediate word of a 2-word `constant`.
 - [ ] **F4** C17 follow-up: implement register spilling.
+- [x] **F5** Kernel trampolines didn't reset `r62`; a user program that changed it crashed the kernel on its next syscall.
+- [x] **F6** Generic struct members typed by a bare type parameter (`struct { value: T; }`) crashed the compiler.
+- [x] **F7** Browser bundle omitted `bare/wait.qll` and mapped output at the wrong address for `bare/console.qll`.
