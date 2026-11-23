@@ -187,8 +187,6 @@ class TypeDeclaration extends BaseTypeDeclaration {
 }
 
 class TemplateTypeDeclaration extends BaseTypeDeclaration {
-  private context!: TypeChecker;
-
   public constructor(
     identifier: string,
     private readonly typeVariables: readonly string[],
@@ -234,7 +232,6 @@ class TemplateTypeDeclaration extends BaseTypeDeclaration {
     return `type <${this.typeVariables.join(', ')}>${this.identifier} = ${this.type};`;
   }
 }
-writeOnce(TemplateTypeDeclaration, 'context');
 
 /**
  * A global value declaration. Globals can either be pre-declarations,
@@ -746,7 +743,6 @@ class TemplateFunctionDeclaration extends BaseValueDeclaration {
     return `function ${this.identifier}<${this.typeVariables.join(', ')}>(${args}): ${this.returnType} ${this.block}`;
   }
 }
-writeOnce(FunctionDeclaration, 'context');
 
 class UsingDeclaration extends Declaration {
   private resolvedIdentifier?: string;

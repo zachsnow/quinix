@@ -930,7 +930,7 @@ abstract class StorageCompiler extends Compiler {
 
   /**
    * Emits code to convert an array to a slice descriptor.
-   * Array layout: [length][data...]
+   * Array layout: [data...]
    * Slice layout: [pointer][length][capacity]
    *
    * @param arrayReg Register containing the array address. Deallocated after use.

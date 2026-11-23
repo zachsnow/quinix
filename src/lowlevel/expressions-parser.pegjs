@@ -83,7 +83,6 @@ UnaryOperator
     / "-"
     / "!"
     / "&"
-    / "!"
     / LenToken
     / CapacityToken
 

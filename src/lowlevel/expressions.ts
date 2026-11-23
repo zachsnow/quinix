@@ -1423,7 +1423,7 @@ class CastExpression extends Expression {
       if (this.unsafe) {
         this.warning(context, `unnecessary unsafe cast between ${this.type} and ${type}`);
       }
-      return this.type.tag(['.unsafe']);
+      return this.type;
     }
 
     // We can safely cast an array (or pointer to array) to a slice.
@@ -1461,7 +1461,7 @@ class CastExpression extends Expression {
     }
 
     // We can unsafely cast an integral to a sized array for memory-mapped I/O.
-    // This treats the address as pointing to array layout: [length][data...]
+    // This treats the address as pointing to the array's data.
     const targetType = this.type.resolve();
     if (type.integral && targetType instanceof ArrayType) {
       if (!this.unsafe) {
@@ -1944,9 +1944,8 @@ class UnaryExpression extends Expression {
           this.error(context, `expected assignable expression`);
         }
 
-        // Otherwise we can take the address of anything,
-        // and we know that the pointer is not null.
-        return new PointerType(type).tag(['.notnull']);
+        // Otherwise we can take the address of anything.
+        return new PointerType(type);
       }
 
       case 'len':
@@ -2268,7 +2267,6 @@ class CallExpression extends Expression {
     return `${this.expression}(${args})`;
   }
 }
-writeOnce(CallExpression, 'argumentTypes');
 
 type Suffix = {
   index?: Expression;
