@@ -18,7 +18,9 @@ or *sources* of the operation.
 
 `int s`: trigger interrupt `s`
 
-`wait`: halt until next interrupt
+`wait`: halt until the next interrupt is dispatched, then continue at the following instruction
+
+> An interrupt that arrives while interrupts are disabled does not wake the CPU.
 
 **Memory access and register manipulation**
 
@@ -41,11 +43,19 @@ or *sources* of the operation.
 
 `mul d s0 s1`: store `s0` times `s1` into `d`
 
-`div d s0 s1`: store `s0` integer-divided by `s1` into `d`
+`div d s0 s1`: store `s0` integer-divided by `s1` (unsigned) into `d`
 
-`rem d s0 s1`: store the remainder of `s0` integer-divided by `s1` into `d`
+`mod d s0 s1`: store the remainder of `s0` integer-divided by `s1` (unsigned) into `d`
+
+`sdiv d s0 s1`: store `s0` integer-divided by `s1` (signed) into `d`
+
+`smod d s0 s1`: store the remainder of `s0` integer-divided by `s1` (signed) into `d`
 
 > All integer arithmetic expressions are 32-bit, including multiplication.
+>
+> Division never faults: `div`, `mod`, `sdiv`, and `smod` by zero store `0x0`. Quotients
+> truncate toward zero. `sdiv` of `INT_MIN` (`0x80000000`) by `-1` wraps to `INT_MIN`, and
+> the result of `smod` takes the sign of the dividend (so `-7 smod 2` is `-1`).
 
 **Floating point arithmetic**
 
@@ -73,7 +83,11 @@ Floating point values are IEEE 754 single-precision floats stored in 32-bit word
 
 `utof d s`: convert unsigned integer `s` to float, store in `d`
 
-`ftoi d s`: convert float `s` to signed integer (truncating toward zero), store in `d`
+`ftoi d s`: convert float `s` to an integer (truncating toward zero), store in `d`
+
+> `ftoi` saturates rather than faulting: values `>= 2^32-1` (and `+Inf`) produce `0xFFFFFFFF`,
+> values `<= -2^31` (and `-Inf`) produce `0x80000000`, and `NaN` produces `0x0`. Values in
+> between are truncated and stored as two's complement.
 
 **Bitwise operators**
 
@@ -87,15 +101,23 @@ Floating point values are IEEE 754 single-precision floats stored in 32-bit word
 
 `shr d s0 s1`: store `s0` right-shifted (logical) by `s1` bits into `d`
 
+`sar d s0 s1`: store `s0` right-shifted (arithmetic, sign-extending) by `s1` bits into `d`
+
+> Shift counts are taken modulo 32 (only the low 5 bits of `s1` are used).
+
 **Comparison operators**
 
 `eq d s0 s1`: if `s0` is equal to `s1`, store `0x1` into `d`; otherwise, store `0x0`
 
 `neq d s0 s1`: if `s0` is not equal to `s1`, store `0x1` into `d`; otherwise, store `0x0`
 
-`lt d s s`: if `s0` is less than `s1`, store `0x1` into `d`; otherwise, store `0x0`
+`lt d s0 s1`: if `s0` is less than `s1` (unsigned), store `0x1` into `d`; otherwise, store `0x0`
 
-`gt d s s`: if `s0` is greater than `s1`, store `0x1` into `d`; otherwise, store `0x0`
+`gt d s0 s1`: if `s0` is greater than `s1` (unsigned), store `0x1` into `d`; otherwise, store `0x0`
+
+`slt d s0 s1`: if `s0` is less than `s1` (signed), store `0x1` into `d`; otherwise, store `0x0`
+
+`sgt d s0 s1`: if `s0` is greater than `s1` (signed), store `0x1` into `d`; otherwise, store `0x0`
 
 **Branching operators**
 
@@ -105,7 +127,15 @@ Floating point values are IEEE 754 single-precision floats stored in 32-bit word
 
 `jnz s0 s1`: if `s0` is not `0x0`, jump to the address `s1`
 
-> the implicit destination of the "jump" instructions is `ip`.
+`rjmp s`: jump to `ip + s`
+
+`rjz s0 s1`: if `s0` is `0x0`, jump to `ip + s1`
+
+`rjnz s0 s1`: if `s0` is not `0x0`, jump to `ip + s1`
+
+> the implicit destination of the "jump" instructions is `ip`. For the relative jumps, the
+> offset is a signed 32-bit value, relative to the address of the jump instruction itself
+> (so an offset of `0x0` jumps to the jump).
 
 `nop`: no-op
 
@@ -120,6 +150,28 @@ otherwise, they should equal `0x00`, and will be ignored.
 
 Likewise, the third and fourth octets encode the source register or registers, if needed --
 again, if the operation does not require them, they should equal `0x00`, and will be ignored.
+
+Registers are numbered `r0` = `0x00` through `r63` = `0x3F`, and `ip` = `0x40`. A register
+field above `0x40` in a field the instruction uses faults with `INVALID_INSTRUCTION`, as does
+an unknown opcode.
+
+| Opcode | Instruction | Opcode | Instruction | Opcode | Instruction |
+|--------|-------------|--------|-------------|--------|-------------|
+| 0x00 | `halt` | 0x0F | `shr` | 0x1E | `flt` |
+| 0x01 | `int` | 0x10 | `eq` | 0x1F | `fgt` |
+| 0x02 | `load` | 0x11 | `neq` | 0x20 | `itof` |
+| 0x03 | `store` | 0x12 | `lt` | 0x21 | `utof` |
+| 0x04 | `mov` | 0x13 | `gt` | 0x22 | `ftoi` |
+| 0x05 | `constant` | 0x14 | `jmp` | 0x23 | `rjmp` |
+| 0x06 | `add` | 0x15 | `jz` | 0x24 | `rjz` |
+| 0x07 | `sub` | 0x16 | `jnz` | 0x25 | `rjnz` |
+| 0x08 | `mul` | 0x17 | `nop` | 0x26 | `slt` |
+| 0x09 | `div` | 0x18 | `wait` | 0x27 | `sgt` |
+| 0x0A | `mod` | 0x19 | `fadd` | 0x28 | `sdiv` |
+| 0x0B | `and` | 0x1A | `fsub` | 0x29 | `smod` |
+| 0x0C | `or` | 0x1B | `fmul` | 0x2A | `sar` |
+| 0x0D | `not` | 0x1C | `fdiv` |  |  |
+| 0x0E | `shl` | 0x1D | `feq` |  |  |
 
 ```
 Bits:  31-24    23-16    15-8     7-0
@@ -146,7 +198,7 @@ and the rest is just line-by-line commentary).
 
     0x05040000      ; constant r4       -- the address of the beginning of the loop.
     0x00000000      ; 0x0               -- immediate value.
-    0x10020400      ; jnz r2 r4         -- if we haven't found the 0x0 terminator, keep copying.
+    0x16000204      ; jnz r2 r4         -- if we haven't found the 0x0 terminator, keep copying.
 
     0x00000000      ; halt              -- otherwise, we're done.
 ```
@@ -287,17 +339,22 @@ Writes text to stdout. Uses the buffered peripheral protocol.
 
 **Example:**
 ```qasm
-; Write "Hi" to output
-constant r0 @output_addr
-constant r1 2           ; size
-store r0 + 2 r1         ; set size
+; Write "Hi" to output; r0 holds the peripheral's base address.
+constant r2 0x1         ; for incrementing addresses
 
-constant r1 'H'
-store r0 + 3 r1         ; buffer[0]
-constant r1 'i'
-store r0 + 4 r1         ; buffer[1]
+add r3 r0 r2            ; r3 = base + 1 (capacity)
+add r3 r3 r2            ; r3 = base + 2 (size)
+constant r1 2
+store r3 r1             ; size = 2
 
-constant r1 1           ; WRITE
+add r3 r3 r2            ; r3 = base + 3 (buffer[0])
+constant r1 0x48        ; 'H'
+store r3 r1
+add r3 r3 r2            ; r3 = base + 4 (buffer[1])
+constant r1 0x69        ; 'i'
+store r3 r1
+
+constant r1 0x1         ; WRITE
 store r0 r1             ; trigger
 ```
 
@@ -313,19 +370,21 @@ Reads line-buffered text from stdin. Uses the buffered peripheral protocol.
 
 ---
 
-### Keypress (0x00000010)
+### Keyboard (0x00000010)
 
-Receives individual keypress events (raw mode, server only).
+Reports which keys are currently held down (server only, with `--keyboard`; key events come from the SDL display window).
 
 | Offset | Name | IO | Description |
 |--------|------|-----|-------------|
-| 0x00-0x01 | (none) | - | Shared region |
+| 0x00 | special | No | Special/modifier key bitmask |
+| 0x01 | ascii_0 | No | ASCII 0-31 (bit N = code N) |
+| 0x02 | ascii_1 | No | ASCII 32-63 (bit N = code 32+N) |
+| 0x03 | ascii_2 | No | ASCII 64-95 (bit N = code 64+N) |
+| 0x04 | ascii_3 | No | ASCII 96-127 (bit N = code 96+N) |
 
-**Shared region:** 2 words for keypress data
+**Interrupt:** none
 
-**Interrupt:** 0x10
-
-**Operation:** When a key is pressed, the peripheral writes the key code to shared memory and triggers interrupt 0x10.
+**Operation:** The peripheral has no IO words and raises no interrupt; programs poll the shared words. See [Display & Keyboard](./display.md#keyboard-peripheral) for the special-key bits.
 
 ---
 
@@ -382,28 +441,35 @@ Block storage device for disk I/O. Uses DMA transfers.
 | 0x00 | NONE | No error |
 | 0x01 | INVALID_LBA | LBA out of range |
 | 0x02 | INVALID_COUNT | Count is 0 or exceeds device |
-| 0x03 | IO_ERROR | Storage backend error |
+| 0x03 | IO_ERROR | Storage backend error, unknown command, or DMA buffer outside physical memory |
+
+A transfer whose DMA buffer (`buffer_ptr` through `buffer_ptr + count * sector_size`) does not lie within physical memory sets status to ERROR with error code IO_ERROR.
 
 **Example:**
 ```qasm
-; Read sector 0 into memory at 0x5000
-constant r0 @block_dev_addr
+; Read sector 0 into memory at 0x5000; r0 holds the peripheral's base address.
+constant r2 0x1         ; for incrementing addresses
 
+add r3 r0 r2            ; r3 = base + 1 (status)
+add r4 r3 r2            ; r4 = base + 2 (lba)
 constant r1 0           ; LBA = 0
-store r0 + 2 r1
+store r4 r1
 
+add r4 r4 r2            ; r4 = base + 3 (count)
 constant r1 1           ; count = 1
-store r0 + 3 r1
+store r4 r1
 
+add r4 r4 r2            ; r4 = base + 4 (buffer_ptr)
 constant r1 0x5000      ; buffer
-store r0 + 4 r1
+store r4 r1
 
 constant r1 1           ; READ command
 store r0 r1             ; trigger
 
+constant r5 @wait
 @wait:
-load r1 r0 + 1          ; check status
-jnz r1 @wait            ; wait for READY (0)
+load r1 r3              ; check status
+jnz r1 r5               ; wait for READY (0)
 ```
 
 ---
@@ -453,7 +519,7 @@ base + 5: entry_1_virtual_address
 
 Each entry maps a contiguous region. Flags are Present/Read/Write/Execute (see [QVM Access Flags](./qvm.md#access-flags)).
 
-**Operation:** Write the page table base address to trigger a rebuild of the internal mapping cache.
+**Operation:** Write the page table base address to trigger a rebuild of the internal mapping cache. The table is read *only* then: after editing a table in place, write its base address again. Entries without the Present flag are not mapped. A base address of 0x0 disables translation.
 
 ---
 

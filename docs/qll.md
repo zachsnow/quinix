@@ -22,11 +22,12 @@ Key features of the language include:
 | `byte` | 1 word | Unsigned integer (32-bit on Quinix VM) |
 | `int` | 1 word | Signed integer (32-bit, two's complement) |
 | `bool` | 1 word | Boolean value (0 = false, non-zero = true) |
+| `float` | 1 word | IEEE 754 single-precision float (see [Floats](#floats)) |
 | `void` | 0 | No value; only valid as function return type |
 
 `byte` and `int` share the same 32-bit storage but are distinct types with no implicit conversion. Arithmetic and comparison operators use unsigned semantics for `byte` and signed semantics for `int`. Use `<unsafe int>` or `<unsafe byte>` to cast between them.
 
-Integer literals default to `byte` but adopt the `int` type from context: variable annotations, function parameters, assignments, return statements, and peer operands in binary expressions. Unary `-` and `+` on literals propagate context, so `var x: int = -3` works directly.
+Integer literals default to `byte` but adopt the `int` type from context: variable annotations, function parameters, assignments, return statements, and peer operands in binary expressions. Unary `-` and `+` on literals propagate context, so `var x: int = -3` works directly. In a `float` context, an integer literal is a float value: `var f: float = 3` stores `3.0`.
 
 ### Compound Types
 
@@ -170,6 +171,12 @@ function make_point(x: byte, y: byte): point {
 
 QLL performs implicit conversions in these cases:
 
+Array-to-slice conversions happen only at the *top level* of a value's type: when assigning,
+passing an argument, returning, initializing a variable, or with an explicit `<T[]>` cast. They
+do not apply inside other types: a `* byte[3]` does not convert to a `* byte[]`, a
+`(byte[3]) => void` does not convert to a `(byte[]) => void`, and a `byte[3][2]` does not
+convert to a `byte[][2]`.
+
 ### Array to Slice: `T[N]` → `T[]`
 
 When a fixed-size array is used where a slice is expected, a slice descriptor is created automatically:
@@ -241,6 +248,13 @@ var sub = s[:];       // copy of descriptor, same data
 ```
 
 Sub-slicing creates a new descriptor; the underlying data is shared.
+
+Slicing is bounds-checked: unless `lo <= hi <= len` (for arrays) or `lo <= hi <= cap` (for
+slices), the program halts with `BOUNDS_ERROR` (`0xe0000001`) in `r0`. Out-of-bounds indexing
+halts the same way.
+
+Indices, slice bounds, and the size in `new T[n]` must be integers (`byte` or `int`, or an
+alias of one); a `float` index is a compile error.
 
 ### Length and Capacity
 
@@ -321,14 +335,98 @@ type callback = (byte) => void;
 type point = struct { x: byte; y: byte; };
 ```
 
-Type aliases create distinct types. Values must be explicitly cast:
+Type aliases are *transparent* when a value is assigned, passed as an argument, returned, or
+used to initialize a variable: a value of an alias can be used wherever its underlying type (or
+another alias of it) is expected, without a cast:
 ```qll
 type meters = byte;
 type feet = byte;
 
 var m: meters = 100;
-var f: feet = <feet>m;  // explicit cast required
+var f: feet = m;      // OK: both are byte
+var b: byte = m;      // OK
 ```
+
+Binary operators, however, compare the types of their operands strictly, so mixing two
+different aliases (or an alias and its underlying type) in arithmetic or comparison is a
+compile error:
+```qll
+var total = m + f;          // error: expected meters, actual feet
+var total = m + <meters>f;  // OK
+```
+
+## Floats
+
+The `float` type is an IEEE 754 single-precision value stored in one word. Float literals
+have a fractional part or an exponent and end in `f`: `3.0f`, `-0.5f`, `1.5e3f`, `2e-3f`.
+`Inf`, `-Inf`, and `NaN` are also float literals.
+
+```qll
+var x: float = 1.5f;
+var y: float = 2;        // integer literal in float context: 2.0
+var z = x * y + 0.25f;
+```
+
+The arithmetic (`+`, `-`, `*`, `/`) and comparison operators work on floats; `%`, the bitwise
+operators, and shifts do not. As with integers, both operands must have the same type.
+
+Casting between floats and integers is safe and converts the value:
+
+- `<float>b` where `b` is a `byte` converts it as an unsigned integer.
+- `<float>i` where `i` is an `int` converts it as a signed integer.
+- `<byte>f` and `<int>f` truncate toward zero, saturating at the ends of the 32-bit range;
+  `NaN` converts to 0 (see `ftoi` in the [QPU documentation](./qpu.md)).
+
+## Operator Precedence
+
+From tightest to loosest:
+
+| Operators | Notes |
+|-----------|-------|
+| suffix: `()`, `[]`, `[:]`, `.`, `->` | |
+| prefix: `*`, `&`, `-`, `+`, `!`, `len`, `cap`, `<T>` | |
+| `*`, `/`, `%` | |
+| `+`, `-` | |
+| `<<`, `>>` | |
+| `<`, `<=`, `>`, `>=` | non-associative |
+| `==`, `!=` | non-associative |
+| `&`, `\|` | same level, left to right |
+| `&&` | |
+| `\|\|` | |
+| `? :` | |
+
+In particular, `&&` binds more tightly than `||`, so `a || b && c` means `a || (b && c)`.
+
+## Literals and Static Data
+
+Constant string, array, and struct literals (those whose elements are all constants) are
+stored once in the binary's static data. Each time such a literal is evaluated, it is copied
+into the current stack frame, so modifying the copy does not affect later evaluations.
+
+The one exception is a constant literal returned directly as a slice: the returned slice
+references the shared static data rather than a copy.
+
+```qll
+function greeting(): byte[] {
+  return "hello";            // OK: references static data
+}
+
+function bad(x: byte): byte[] {
+  var a: byte[3] = [x, 2, 3];
+  return a;                  // error: would reference temporary storage
+}
+```
+
+Returning a non-constant literal (such as `[x, 2, 3]`) or a local array as a slice is a compile
+error, since the slice would point into the returning function's stack frame.
+
+## Compiler Limits
+
+- Each declaration must be unique: declaring the same function, global, or local twice in
+  the same scope is a compile error.
+- The compiler does not spill registers to the stack. An expression that is too deeply nested
+  to evaluate with the available registers fails to compile with "expression too complex:
+  ran out of registers"; split it into several statements using local variables.
 
 ## Calling Convention
 

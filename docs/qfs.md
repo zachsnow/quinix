@@ -48,7 +48,11 @@ Each FAT entry is a 32-bit word:
 | 0xFFFFFFFE   | Reserved          |
 | Other        | Next sector index |
 
-The FAT contains one entry per data sector. Entry index corresponds to the sector number.
+The FAT contains one entry per sector. Entry index corresponds to the sector number.
+
+The kernel's `fat_read` returns `FAT_ERROR` (`0xFFFFFFFD`) when the FAT sector cannot be read
+or the sector number is out of range. Like any entry that is not a valid data
+sector, `FAT_ERROR` ends a chain walk (the chain is treated as corrupt).
 
 ### Directory Entry (32 words = 128 bytes)
 
@@ -56,7 +60,7 @@ The FAT contains one entry per data sector. Entry index corresponds to the secto
 |----------------|-------------|--------------------------------|
 | 0              | flags       | Entry flags (see below)        |
 | 1              | firstSector | First sector of file/directory |
-| 2              | size        | Size in bytes (files) or entries (dirs) |
+| 2              | size        | Size in bytes (files); unused, always 0, for directories |
 | 3              | reserved    | Reserved                       |
 | 4-27           | name        | Filename (1 char per word, null-terminated) |
 | 28-31          | reserved    | Reserved                       |
@@ -71,6 +75,10 @@ The FAT contains one entry per data sector. Entry index corresponds to the secto
 | DIR  | 0x02  | Entry is a directory |
 | EXEC | 0x04  | File is executable   |
 | DEL  | 0x80  | Entry is deleted     |
+
+The kernel's loader (used by SPAWN and the shell's `run`) refuses to run a file without the
+EXEC flag. Use `qfs add --exec` to set it when adding a file, or `image/mark-exec.ts` to set it
+on files already in an image (`qfs create --from` does not set it).
 
 ## Host Tools
 
@@ -155,8 +163,11 @@ The kernel provides file system operations through syscalls:
 | CLOSE   | 0x04   | Close handle             |
 | READ    | 0x01   | Read from handle         |
 | WRITE   | 0x02   | Write to handle          |
+| CREATE  | 0x05   | Create an empty file     |
+| DESTROY | 0x06   | Delete a file or empty directory |
 
-File handles start at 0x10 to avoid collision with standard I/O handles (0 = stdin, 1 = stdout).
+File handles start at 0x10 to avoid collision with the console handles (1 = output, 2 = input).
+See [QOS](./qos.md#syscall-interface) for arguments, open modes, and error handling.
 
 ## Limits
 

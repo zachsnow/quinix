@@ -66,12 +66,18 @@ memory via an MMU peripheral, giving each process its own "view" of a 32-bit add
 
 ## Local development
 
-Install prerequisites and build the parsers, libraries, kernel, and example disk image:
+The only prerequisite is [bun](https://bun.sh) (plus SDL2 if you want to use the display).
+Install dependencies and build the parsers, libraries, kernel, and example disk image:
 
 ```bash
 bun install
 ./build.sh --all
 ```
+
+The build also bundles each of the command-line tools (`qasm`, `qllc`, `qrun`, `qvm`, `qdasm`,
+`qfs`, `qstrings`, and `qbench`) into a standalone executable in `build/`. The bundled tools
+find the project root (for `shared/`, `bare/`, and `user/`) by walking up from `build/`; set
+`QUINIX_ROOT` to override this.
 
 To watch for changes and rebuild automatically:
 
@@ -88,7 +94,9 @@ bun run qasm -o file.qbin file.qasm
 bun run qvm file.qbin
 ```
 
-Or use the combined runner:
+Or use the combined runner, which compiles, assembles, and runs in one step without writing
+any intermediate files (pass `--keep` to write `file.qasm` and `file.qbin` to the current
+directory):
 
 ```bash
 bun run qrun file.qll

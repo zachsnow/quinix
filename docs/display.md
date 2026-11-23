@@ -15,7 +15,7 @@ to shared memory before each FLIP, similar to DOS video modes.
 
 ### Memory Layout
 
-Memory is word-addressed (each offset is one 32-bit word).
+Memory is word-addressed: each offset is in words (one 32-bit word each), not bytes.
 
 ```
 Offset  Description
@@ -38,21 +38,25 @@ The framebuffer itself lives elsewhere in physical memory, allocated by the prog
 | 0x02  | PENDING | Flip in progress |
 | 0xFF  | ERROR   | Error occurred |
 
+FLIP sets the control register to ERROR if `width * height` is 0 or the framebuffer
+(`pointer` through `pointer + width * height`) extends past the end of physical memory.
+A FLIP with a null framebuffer pointer does nothing and returns to READY.
+
 ### Pixel Format
 
-Each pixel is one 32-bit word in RGBA order:
+Each pixel is one 32-bit word in `0xAARRGGBB` order:
 
 ```
-Bits 0-7:   Red
+Bits 0-7:   Blue
 Bits 8-15:  Green
-Bits 16-23: Blue
+Bits 16-23: Red
 Bits 24-31: Alpha (255 = opaque)
 ```
 
 Example values:
-- `0xFF0000FF` = opaque red
+- `0xFFFF0000` = opaque red
 - `0xFF00FF00` = opaque green
-- `0xFFFF0000` = opaque blue
+- `0xFF0000FF` = opaque blue
 - `0x00000000` = transparent black
 
 ### Renderers
@@ -66,16 +70,22 @@ Two rendering backends are available:
 
 ### Overview
 
-The keyboard peripheral provides real-time key state as a single bitmask word. Programs poll the bitmask to check which keys are currently held down.
+The keyboard peripheral provides real-time key state as five bitmask words. Programs poll the bitmasks to check which keys are currently held down; the peripheral raises no interrupt.
 
 ### Memory Layout
 
+All five words are shared (no IO words), and read-only from the program's perspective.
+
 ```
 Offset  Description
-+0      Key state bitmask (shared, read-only from program's perspective)
++0      Special/modifier key bitmask (see below)
++1      ASCII 0-31 key state (bit N = ASCII code N)
++2      ASCII 32-63 key state (bit N = ASCII code 32+N)
++3      ASCII 64-95 key state (bit N = ASCII code 64+N)
++4      ASCII 96-127 key state (bit N = ASCII code 96+N)
 ```
 
-### Key Bitmask
+### Special Key Bitmask
 
 | Bit  | Value | Key |
 |------|-------|-----|
@@ -85,8 +95,18 @@ Offset  Description
 | 3    | 0x08  | Down arrow |
 | 4    | 0x10  | Space |
 | 5    | 0x20  | Escape |
+| 6    | 0x40  | Enter |
+| 7    | 0x80  | Tab |
+| 8    | 0x100 | Backspace |
+| 9    | 0x200 | Delete |
+| 10   | 0x400 | Shift |
+| 11   | 0x800 | Ctrl |
+| 12   | 0x1000 | Alt |
+| 13   | 0x2000 | Meta |
 
-The SDL renderer updates this bitmask on key-down/key-up events.
+The `W`, `A`, `S`, and `D` keys also set the up, left, down, and right arrow bits (in addition to their ASCII bits).
+
+The SDL renderer updates these bitmasks on key-down/key-up events.
 
 ## Peripheral Identifiers
 
@@ -141,9 +161,10 @@ Run with: `bun run bin/qvm.ts kernel/kernel.qbin --disk image/disk.qfs --display
 | DISPLAY_OPEN  | 0x9 | result_ptr, width, height | Open display at requested resolution |
 | DISPLAY_FLIP  | 0xA | (none) | Present framebuffer to screen |
 | DISPLAY_CLOSE | 0xB | (none) | Release display ownership |
-| KEY_STATE     | 0xC | (none) | Returns key bitmask in r0 |
+| KEY_STATE     | 0xC | (none) | Returns the special key bitmask in r0 |
+| KEY_ASCII     | 0xD | ascii | Returns 1 if the ASCII key (0-127) is held, otherwise 0 |
 
-`DISPLAY_OPEN` allocates a framebuffer in physical memory, maps it into the calling process's virtual address space at `0x40000`, and writes `{fb_addr, width, height}` to the result struct. Only one process can own the display at a time.
+`DISPLAY_OPEN` allocates a framebuffer in physical memory, maps it into the calling process's virtual address space at `0x40000`, and writes `{fb_addr, width, height}` to the result struct. Width and height must be nonzero and at most 1920x1080, and the 3-word result struct must lie in a single writable page. It returns 0 on success and -1 on failure. Only one process can own the display at a time; the display is released (and the framebuffer freed) when its owner calls DISPLAY_CLOSE or exits.
 
 ## Graphics Library
 
@@ -155,4 +176,4 @@ The `shared/graphics.qll` library provides drawing primitives that work with the
 - `graphics::font::draw_char(fb, x, y, ch, fg, bg)` — Draw character (5x7 bitmap font)
 - `graphics::font::draw_string(fb, x, y, str, fg, bg)` — Draw string
 
-Predefined colors in `graphics::color::`: `BLACK`, `WHITE`, `RED`, `GREEN`, `BLUE`, `YELLOW`, `GRAY`.
+Predefined colors in `graphics::color::`: `BLACK`, `WHITE`, `RED`, `GREEN`, `BLUE`, `YELLOW`, `CYAN`, `MAGENTA`, `GRAY`.
