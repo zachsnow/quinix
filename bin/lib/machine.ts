@@ -187,7 +187,7 @@ function createMachine(
     cycles,
     size,
     debuggerFactory: (vm, state, memory) => {
-      return new Debugger(vm, state, memory);
+      return new Debugger(vm, state, memory, (address) => vm.translate(address));
     },
     peripherals,
   });
