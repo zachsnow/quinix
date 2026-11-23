@@ -179,6 +179,12 @@ function formatPct(current: number, baseline: number): string {
 
 // === CLI: run ===
 
+// Wall-clock timing more than this factor slower than the baseline best is
+// reported as a regression.
+export const TIMING_THRESHOLD = 1.2;
+
+let regressions = 0;
+
 function printResult(name: string, result: BenchResult, entry: BaselineEntry | undefined) {
   console.log(`--- ${name} ---`);
   console.log(`  ${result.cycles.toLocaleString()} cycles  ${result.timeMs.toFixed(1)}ms  ${formatMHz(result.cycles, result.timeMs)} MHz`);
@@ -195,6 +201,10 @@ function printResult(name: string, result: BenchResult, entry: BaselineEntry | u
     }
 
     console.log(`  timing: ${formatPct(result.timeMs, entry.bestMs)}`);
+    if (result.timeMs / entry.bestMs > TIMING_THRESHOLD) {
+      console.log(`  timing: REGRESSION (threshold: +${((TIMING_THRESHOLD - 1) * 100).toFixed(0)}%)`);
+      regressions++;
+    }
   }
   console.log();
 }
@@ -215,6 +225,9 @@ async function run() {
   printResult('kernel-boot', best, baseline?.benchmarks['kernel-boot']);
 
   process.stdin.destroy();
+  if (regressions) {
+    process.exitCode = 1;
+  }
 }
 
 // === CLI: update ===
