@@ -308,10 +308,10 @@ class GlobalDeclaration extends BaseValueDeclaration {
     }
 
     // We can skip some moves and stores by special-casing constant values.
-    const constant = this.expression.constant();
-    if (constant !== undefined) {
+    const words = this.staticConstantWords();
+    if (words !== undefined) {
       return [
-        new DataDirective(reference, new ImmediatesData([constant])),
+        new DataDirective(reference, new ImmediatesData(words)),
       ];
     }
 
@@ -319,6 +319,27 @@ class GlobalDeclaration extends BaseValueDeclaration {
     return [
       new DataDirective(reference, new ImmediatesData(new Array(this.type.size).fill(0))).comment(`global ${this.qualifiedIdentifier}`),
     ];
+  }
+
+  /**
+   * Returns the words to emit for a global whose initializer is a constant,
+   * or `undefined` if it must be initialized at startup. A constant fills a
+   * single-word global; a zero constant (e.g. `null`) zero-fills a multi-word
+   * global such as a slice.
+   */
+  private staticConstantWords(): number[] | undefined {
+    const constant = this.expression?.constant();
+    if (constant === undefined) {
+      return undefined;
+    }
+    const size = this.type.size;
+    if (size === 1) {
+      return [constant];
+    }
+    if (constant === 0) {
+      return new Array(size).fill(0);
+    }
+    return undefined;
   }
 
   /**
@@ -339,8 +360,7 @@ class GlobalDeclaration extends BaseValueDeclaration {
     }
 
     // Constants are handled statically in compileData().
-    const constant = this.expression.constant();
-    if (constant !== undefined) {
+    if (this.staticConstantWords() !== undefined) {
       return null;
     }
 
