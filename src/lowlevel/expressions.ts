@@ -2910,12 +2910,13 @@ class ConditionalExpression extends Expression {
 
     const elseRef = compiler.generateReference('cond_else');
     const endRef = compiler.generateReference('cond_end');
-    const r = compiler.allocateRegister();
+    let r = compiler.allocateRegister();
 
     compiler.emit([
       new ConstantDirective(r, new ReferenceConstant(elseRef)),
       new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, testReg, r)),
     ]);
+    compiler.deallocateRegister(r);
 
     if (testReg !== cr) {
       compiler.deallocateRegister(testReg);
@@ -2924,10 +2925,13 @@ class ConditionalExpression extends Expression {
     const ir = this.ifExpression.compile(compiler, lvalue);
 
     compiler.emitMove(cr, ir);
+    compiler.deallocateRegister(ir);
+    r = compiler.allocateRegister();
     compiler.emit([
       new ConstantDirective(r, new ReferenceConstant(endRef)),
       new InstructionDirective(Instruction.createOperation(Operation.JMP, undefined, r)),
     ]);
+    compiler.deallocateRegister(r);
 
     compiler.emit([
       new LabelDirective(elseRef),
@@ -2939,8 +2943,6 @@ class ConditionalExpression extends Expression {
       new LabelDirective(endRef),
     ]);
 
-    compiler.deallocateRegister(r);
-    compiler.deallocateRegister(ir);
     compiler.deallocateRegister(er);
 
     return cr;

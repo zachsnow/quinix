@@ -12,7 +12,7 @@ import { indent } from '@/lib/util';
 import { TypeTable } from './tables';
 import { Type, TypedStorage, PointerType, ArrayType, SliceType } from './types';
 import { Expression, IntLiteralExpression } from './expressions';
-import { Compiler, StorageCompiler, FunctionCompiler } from './compiler';
+import { Compiler, StorageCompiler, FunctionCompiler, RegisterExhaustionError } from './compiler';
 import { TypeChecker, KindChecker } from './typechecker';
 import { Instruction, Operation } from '@/vm/instructions';
 
@@ -85,7 +85,18 @@ class BlockStatement extends Statement {
     // TODO: nested blocks mean that allocating a variable
     // gets a different name.
     this.statements.forEach((statement) => {
-      statement.compile(compiler);
+      try {
+        statement.compile(compiler);
+      }
+      catch (e) {
+        // Attach the innermost statement's location.
+        if (e instanceof RegisterExhaustionError && !e.located) {
+          const located = new RegisterExhaustionError(statement.withLocation(e.message));
+          located.located = true;
+          throw located;
+        }
+        throw e;
+      }
     });
   }
 
@@ -375,26 +386,31 @@ class IfStatement extends Statement {
 
     const elseRef = compiler.generateReference('else');
     const endRef = compiler.generateReference('if_end');
-    const r = compiler.allocateRegister();
 
     // If the condition is false (0), jump to the else branch.
+    let r = compiler.allocateRegister();
     compiler.emit([
       new ConstantDirective(r, new ReferenceConstant(elseRef)),
       new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, testReg, r))
     ]);
 
+    // Release the condition and jump registers before compiling the branches.
+    compiler.deallocateRegister(r);
     if (testReg !== cr) {
       compiler.deallocateRegister(testReg);
     }
+    compiler.deallocateRegister(cr);
 
     // Otherwise, fall through to the if branch.
     this.ifBranch.compile(compiler);
 
     // Jump to the end.
+    r = compiler.allocateRegister();
     compiler.emit([
       new ConstantDirective(r, new ReferenceConstant(endRef)),
       new InstructionDirective(Instruction.createOperation(Operation.JMP, undefined, r)),
     ]);
+    compiler.deallocateRegister(r);
 
     // Else branch.
     compiler.emit([
@@ -406,9 +422,6 @@ class IfStatement extends Statement {
     compiler.emit([
       new LabelDirective(endRef),
     ]);
-
-    compiler.deallocateRegister(cr);
-    compiler.deallocateRegister(r);
   }
 
   public returns(): boolean {
@@ -478,7 +491,6 @@ class ForStatement extends Statement {
     const topRef = compiler.generateReference('for');
     const continueRef = compiler.generateReference('for_continue');
     const endRef = compiler.generateReference('for_end');
-    const r = compiler.allocateRegister();
 
     compiler.emit([
       new LabelDirective(topRef),
@@ -497,14 +509,18 @@ class ForStatement extends Statement {
     }
 
     // If the condition is false (0), jump to the end.
+    let r = compiler.allocateRegister();
     compiler.emit([
       new ConstantDirective(r, new ReferenceConstant(endRef)),
       new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, testReg, r))
     ]);
 
+    // Release the condition and jump registers before compiling the body.
+    compiler.deallocateRegister(r);
     if (testReg !== cr) {
       compiler.deallocateRegister(testReg);
     }
+    compiler.deallocateRegister(cr);
 
     // For loop body. Continue jumps to continueRef (before update).
     compiler.loop(endRef, continueRef, () => {
@@ -519,18 +535,17 @@ class ForStatement extends Statement {
     this.update.compile(compiler);
 
     // Return to the top.
+    r = compiler.allocateRegister();
     compiler.emit([
       new ConstantDirective(r, new ReferenceConstant(topRef)),
       new InstructionDirective(Instruction.createOperation(Operation.JMP, undefined, r)),
     ]);
+    compiler.deallocateRegister(r);
 
     // End.
     compiler.emit([
       new LabelDirective(endRef),
     ]);
-
-    compiler.deallocateRegister(cr);
-    compiler.deallocateRegister(r);
   }
 
   public toString() {
@@ -567,7 +582,6 @@ class WhileStatement extends Statement {
   public compile(compiler: Compiler): void {
     const topRef = compiler.generateReference('while');
     const endRef = compiler.generateReference('while_end');
-    const r = compiler.allocateRegister();
 
     compiler.emit([
       new LabelDirective(topRef),
@@ -586,14 +600,18 @@ class WhileStatement extends Statement {
     }
 
     // If the condition is false (0), jump to the end.
+    let r = compiler.allocateRegister();
     compiler.emit([
       new ConstantDirective(r, new ReferenceConstant(endRef)),
       new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, testReg, r))
     ]);
 
+    // Release the condition and jump registers before compiling the body.
+    compiler.deallocateRegister(r);
     if (testReg !== cr) {
       compiler.deallocateRegister(testReg);
     }
+    compiler.deallocateRegister(cr);
 
     // While loop body. Continue jumps to topRef (condition recheck).
     compiler.loop(endRef, topRef, () => {
@@ -601,18 +619,17 @@ class WhileStatement extends Statement {
     });
 
     // Return to the top.
+    r = compiler.allocateRegister();
     compiler.emit([
       new ConstantDirective(r, new ReferenceConstant(topRef)),
       new InstructionDirective(Instruction.createOperation(Operation.JMP, undefined, r)),
     ]);
+    compiler.deallocateRegister(r);
 
     // End.
     compiler.emit([
       new LabelDirective(endRef),
     ]);
-
-    compiler.deallocateRegister(cr);
-    compiler.deallocateRegister(r);
   }
 
   public toString() {

@@ -11,6 +11,19 @@ import {
 import { Register, Instruction, Operation, Immediate } from '@/vm/instructions';
 import { Storage, Type, SliceType, ArrayType, PointerType, SLICE_DESCRIPTOR_SIZE } from './types';
 
+/**
+ * Thrown when an expression needs more registers than are available. The
+ * compiler does not spill, so this is reported to the user; statements
+ * attach their location as the error propagates.
+ */
+class RegisterExhaustionError extends Error {
+  public located: boolean = false;
+
+  public constructor(message: string = 'expression too complex: ran out of registers') {
+    super(message);
+  }
+}
+
 class RegisterAllocator {
   private unallocatedCallerSave: Register[];
   private allocatedCallerSave: Register[] = [];
@@ -63,7 +76,7 @@ class RegisterAllocator {
       return r;
     }
 
-    throw new InternalError(`ran out of registers`);
+    throw new RegisterExhaustionError();
   }
 
   /**
@@ -1342,5 +1355,5 @@ class InterruptCompiler extends FunctionCompiler {
 }
 
 export {
-  Compiler, StorageCompiler, InterruptCompiler, FunctionCompiler, GlobalCompiler, RegisterAllocator,
+  Compiler, StorageCompiler, InterruptCompiler, FunctionCompiler, GlobalCompiler, RegisterAllocator, RegisterExhaustionError,
 }

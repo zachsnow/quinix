@@ -21,7 +21,7 @@ import { Expression, StringLiteralExpression } from './expressions';
 import { BlockStatement } from './statements';
 import { TypeChecker, KindChecker, Source } from './typechecker';
 import { Syntax } from '@/lib/util';
-import { Compiler, FunctionCompiler, InterruptCompiler, GlobalCompiler, StorageCompiler } from './compiler';
+import { Compiler, FunctionCompiler, InterruptCompiler, GlobalCompiler, StorageCompiler, RegisterExhaustionError } from './compiler';
 import { parse } from './parser';
 import { TypeTable } from './tables';
 
@@ -374,12 +374,26 @@ class GlobalDeclaration extends BaseValueDeclaration {
   }
 
   public compileInit(): Directive[] {
-    const compiler = this.compileInitCompiler();
+    const compiler = this.compileInitCompilerLocated();
     return compiler ? compiler.compile() : [];
   }
 
+  private compileInitCompilerLocated(): GlobalCompiler | null {
+    try {
+      return this.compileInitCompiler();
+    }
+    catch (e) {
+      if (e instanceof RegisterExhaustionError && !e.located) {
+        const located = new RegisterExhaustionError(this.withLocation(e.message));
+        located.located = true;
+        throw located;
+      }
+      throw e;
+    }
+  }
+
   public compileInitSeparate(): { code: Directive[], data: Directive[] } {
-    const compiler = this.compileInitCompiler();
+    const compiler = this.compileInitCompilerLocated();
     if (!compiler) {
       return { code: [], data: [] };
     }
