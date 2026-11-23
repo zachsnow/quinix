@@ -496,6 +496,19 @@ class VM {
   }
 
   /**
+   * Translate a virtual address through the current MMU state without
+   * faulting. Returns `undefined` if the address is not mapped with (a
+   * superset of) `flags`; returns the address unchanged when the MMU is
+   * disabled (e.g. inside an interrupt handler). For debuggers and tools.
+   */
+  public translate(
+    address: Address,
+    flags: AccessFlags = AccessFlags.Present
+  ): Address | undefined {
+    return this.mmu.translate(address, flags);
+  }
+
+  /**
    * Add a breakpoint at runtime.
    */
   public addBreakpoint(breakpoint: Breakpoint): void {

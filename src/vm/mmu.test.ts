@@ -9,6 +9,17 @@ import type { PeripheralMapping } from "./peripherals";
 import { VM } from "./vm";
 
 describe("MMU", () => {
+  test("VM.translate uses the current MMU without faulting", async () => {
+    const size = 0x10000;
+    const vm = new VM({ size, enableMmu: true, mmuPages: 2 });
+    await vm.run(Uint32Array.from([0x00000000])); // halt
+
+    // Identity mapping over physical memory; unmapped beyond it.
+    expect(vm.translate(0x1234)).toBe(0x1234);
+    expect(vm.translate(0x1234, AccessFlags.Execute)).toBe(0x1234);
+    expect(vm.translate(size + 5)).toBeUndefined();
+  });
+
   describe("identity", () => {
     test("enabled", () => {
       const mmu = new IdentityMMU();
@@ -96,6 +107,50 @@ describe("MMU", () => {
       expect(mmu.translate(0x606, AccessFlags.Execute)).toBe(0x406);
       expect(mmu.translate(0x606, AccessFlags.Write)).toBe(undefined);
     });
+
+    function createMapped() {
+      const { memory, view } = create(0x2000);
+      const mmu = new ListPageTablePeripheral(memory);
+      mmu.map(new VM(), { base: 0x100, peripheral: mmu, view });
+      mmu.enable();
+      return { memory, view, mmu };
+    }
+
+    test("pages without the Present flag are not mapped", () => {
+      const { memory, view, mmu } = createMapped();
+      memory[0x10] = 1;
+      memory[0x11] = 0x500;
+      memory[0x12] = 0x700;
+      memory[0x13] = 0x100;
+      memory[0x14] = AccessFlags.Read | AccessFlags.Write;
+      view[0] = 0x10;
+      mmu.notify(0);
+
+      expect(mmu.translate(0x505, AccessFlags.Read)).toBeUndefined();
+      expect(mmu.translate(0x505, AccessFlags.Write)).toBeUndefined();
+    });
+
+    test("notify discards the cached page", () => {
+      const { memory, view, mmu } = createMapped();
+      memory[0x10] = 1;
+      memory[0x11] = 0x500;
+      memory[0x12] = 0x700;
+      memory[0x13] = 0x100;
+      memory[0x14] = AccessFlags.Present | AccessFlags.Read;
+      view[0] = 0x10;
+      mmu.notify(0);
+      expect(mmu.translate(0x505, AccessFlags.Read)).toBe(0x705);
+
+      // Switch to a table that maps the same virtual page elsewhere.
+      memory[0x20] = 1;
+      memory[0x21] = 0x500;
+      memory[0x22] = 0x900;
+      memory[0x23] = 0x100;
+      memory[0x24] = AccessFlags.Present | AccessFlags.Read;
+      view[0] = 0x20;
+      mmu.notify(0);
+      expect(mmu.translate(0x505, AccessFlags.Read)).toBe(0x905);
+    });
   });
 
   describe("2-level page table", () => {
@@ -176,6 +231,42 @@ describe("MMU", () => {
       mmu.reset();
       expect(mmu.translate(0x1020, AccessFlags.Write)).toBeUndefined();
       mmu.reset();
+    });
+
+    test("cached and uncached translations agree (high physical pages)", () => {
+      const { memory, view } = create(0x2000);
+      const mmu = new TwoLevelPageTablePeripheral(memory);
+      mmu.map(new VM(), { base: 0x100, peripheral: mmu, view });
+      mmu.enable();
+      view[0] = 0x10;
+      mmu.notify(0);
+
+      // L1[0] -> L2 at 0x400; L2[3] -> physical page 0xC0123000, with
+      // garbage in the unused bits 4-11.
+      memory[0x10] = ((0x400 << 4) | AccessFlags.Present | AccessFlags.Read | AccessFlags.Write) >>> 0;
+      memory[0x403] = (0xC0123000 | 0xC00 | AccessFlags.Present | AccessFlags.Read | AccessFlags.Write) >>> 0;
+
+      // No reset between translations: the second uses the cache.
+      expect(mmu.translate(0x3456, AccessFlags.Read)).toBe(0xC0123456);
+      expect(mmu.translate(0x3456, AccessFlags.Read)).toBe(0xC0123456);
+      expect(mmu.translate(0x3010, AccessFlags.Write)).toBe(0xC0123010);
+      expect(mmu.translate(0x3010, AccessFlags.Execute)).toBeUndefined();
+    });
+
+    test("cached translations honor level-1 flags", () => {
+      const { memory, view } = create(0x2000);
+      const mmu = new TwoLevelPageTablePeripheral(memory);
+      mmu.map(new VM(), { base: 0x100, peripheral: mmu, view });
+      mmu.enable();
+      view[0] = 0x10;
+      mmu.notify(0);
+
+      // L1 allows only reads; L2 allows reads and writes.
+      memory[0x10] = (0x400 << 4) | AccessFlags.Present | AccessFlags.Read;
+      memory[0x401] = (0x5000 | AccessFlags.Present | AccessFlags.Read | AccessFlags.Write) >>> 0;
+
+      expect(mmu.translate(0x1004, AccessFlags.Read)).toBe(0x5004);
+      expect(mmu.translate(0x1004, AccessFlags.Write)).toBeUndefined();
     });
   });
 });
