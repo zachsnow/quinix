@@ -219,3 +219,15 @@ describe("Relative jumps", () => {
     expect(notTaken).toBe(0xFF);
   });
 });
+
+describe("TextData.escape", () => {
+  test("escapes every occurrence", () => {
+    expect(TextData.escape("a\nb\nc\\d\\e'f'g\th\ti")).toBe("a\\nb\\nc\\\\d\\\\e\\'f\\'g\\th\\ti");
+  });
+
+  test("round-trips through the parser", () => {
+    const text = "x\n\n\t\r\0'\\'\\";
+    const source = `data @s '${TextData.escape(text)}'`;
+    expect(AssemblyProgram.parse(source).toString()).toBe(source);
+  });
+});

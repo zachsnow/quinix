@@ -184,9 +184,12 @@ class TextData extends Data {
       ["\\", "\\\\"],
       ["'", "\\'"],
       ["\n", "\\n"],
+      ["\r", "\\r"],
+      ["\t", "\\t"],
+      ["\0", "\\0"],
     ];
     return replacements.reduce((s, [c, r]) => {
-      return s.replace(c, r);
+      return s.replaceAll(c, r);
     }, s);
   }
 }

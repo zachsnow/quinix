@@ -228,3 +228,67 @@ describe('QASM Register Parsing', () => {
     expect(messages.errors.length).toBe(0);
   });
 });
+
+function words(source: string): number[] {
+  const [messages, binary] = parse(source).assemble();
+  expect(messages.errors.length).toBe(0);
+  return Array.from(binary!.encode());
+}
+
+function syntaxError(source: string): any {
+  try {
+    parse(source);
+  } catch (e) {
+    return e;
+  }
+  throw new Error('expected a syntax error');
+}
+
+describe('QASM Immediate Range', () => {
+  test('accepts the 32-bit boundaries', () => {
+    expect(words('constant r0 0xffffffff')[1]).toBe(0xffffffff);
+    expect(words('constant r0 4294967295')[1]).toBe(0xffffffff);
+    expect(words('constant r0 -0x80000000')[1]).toBe(0x80000000);
+    expect(words('constant r0 -1')[1]).toBe(0xffffffff);
+    expect(words('data @x 0xffffffff -2147483648')[3]).toBe(0x80000000);
+  });
+
+  test('rejects immediates that do not fit in 32 bits', () => {
+    for (const source of [
+      'constant r0 0x1ffffffff',
+      'constant r0 -0x80000001',
+      'constant r0 4294967296',
+      'constant r0 99999999999999999999',
+      'data @x 1 0x100000000',
+    ]) {
+      const e = syntaxError(source);
+      expect(e.message).toContain('does not fit in 32 bits');
+      expect(e.location).toBeDefined();
+    }
+  });
+});
+
+describe('QASM Syntax', () => {
+  test('invalid register is a located syntax error', () => {
+    const e = syntaxError('halt\nmov r64 r1');
+    expect(e.message).toContain('invalid register r64');
+    expect(e.location.start.line).toBe(2);
+  });
+
+  test('accepts CRLF line endings', () => {
+    expect(words('add r1 r2 r3\r\nhalt ; done\r\n')).toEqual(words('add r1 r2 r3\nhalt ; done\n'));
+  });
+
+  test('requires whitespace between tokens', () => {
+    expect(() => parse('addr1r2r3')).toThrow();
+    expect(() => parse('add r1r2 r3')).toThrow();
+    expect(() => parse('constantr0 0x1')).toThrow();
+    expect(() => parse('data @x 1 2')).not.toThrow();
+  });
+
+  test('string escapes', () => {
+    const w = words("data @x '\\t\\r\\0\\n\\\\\\''");
+    // Code (2 halts), then the string: length followed by codepoints.
+    expect(w.slice(2, 9)).toEqual([6, 9, 13, 0, 10, 92, 39]);
+  });
+});
