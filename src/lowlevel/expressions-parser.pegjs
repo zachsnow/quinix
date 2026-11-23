@@ -144,14 +144,16 @@ BitwiseOperator
     = op:"|" !"|" { return op; }
     / op:"&" !"&" { return op; }
 
-LogicalExpression
-    = e:BitwiseExpression tail:(_ LogicalOperator _ BitwiseExpression)* {
+// `&&` binds more tightly than `||`.
+LogicalAndExpression
+    = e:BitwiseExpression tail:(_ "&&" _ BitwiseExpression)* {
         return BinaryExpression.build(e, tail.map((t: any) => [t[1], t[3]])).at(location(), text(), options);
     }
 
-LogicalOperator
-    = "&&"
-    / "||"
+LogicalExpression
+    = e:LogicalAndExpression tail:(_ "||" _ LogicalAndExpression)* {
+        return BinaryExpression.build(e, tail.map((t: any) => [t[1], t[3]])).at(location(), text(), options);
+    }
 
 ConditionalExpression
     = condition:LogicalExpression tail:(_ "?" _ Expression _ ":" _ Expression)* {
