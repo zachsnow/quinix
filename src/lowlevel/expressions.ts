@@ -256,6 +256,9 @@ writeOnce(IdentifierExpression, 'storage');
 class IntLiteralExpression extends Expression {
   public readonly immediate: Immediate;
 
+  // Whether this literal was typed as a float by its context.
+  private floatContext: boolean = false;
+
   public constructor(immediate: Immediate) {
     super();
     this.immediate = immediate;
@@ -270,6 +273,7 @@ class IntLiteralExpression extends Expression {
   public typecheck(context: TypeChecker, contextualType?: Type): Type {
     // If we contextually know we want a specific numeric type, let's use that.
     if (contextualType && contextualType.numeric) {
+      this.floatContext = contextualType.isFloat;
       return contextualType;
     }
     return Type.Byte;
@@ -278,7 +282,7 @@ class IntLiteralExpression extends Expression {
   public compile(compiler: Compiler, lvalue?: boolean): Register {
     const r = compiler.allocateRegister();
     compiler.emit([
-      new ConstantDirective(r, new ImmediateConstant(this.immediate)),
+      new ConstantDirective(r, new ImmediateConstant(this.constant())),
     ]);
     return r;
   }
@@ -287,8 +291,9 @@ class IntLiteralExpression extends Expression {
     return this.immediate.toString();
   }
 
-  public constant(): Immediate | undefined {
-    return this.immediate;
+  public constant(): Immediate {
+    // In a float context the literal denotes the float with the same value.
+    return this.floatContext ? floatToInt(this.immediate) : this.immediate;
   }
 
   public get isNumericLiteral(): boolean { return true; }
@@ -302,6 +307,11 @@ const floatFloatView = new Float32Array(floatBuffer);
 function intToFloat(i: number): number {
   floatIntView[0] = i >>> 0;
   return floatFloatView[0];
+}
+
+function floatToInt(f: number): number {
+  floatFloatView[0] = f;
+  return floatIntView[0];
 }
 
 class FloatLiteralExpression extends Expression {
@@ -1479,7 +1489,9 @@ class CastExpression extends Expression {
     // Float conversions.
     if (this.floatConversion === 'itof') {
       compiler.emit([
-        new InstructionDirective(Instruction.createOperation(Operation.ITOF, r, r)).comment('int to float'),
+        this.expression.concreteType.isSigned ?
+          new InstructionDirective(Instruction.createOperation(Operation.ITOF, r, r)).comment('int to float') :
+          new InstructionDirective(Instruction.createOperation(Operation.UTOF, r, r)).comment('unsigned to float'),
       ]);
     } else if (this.floatConversion === 'ftoi') {
       compiler.emit([
@@ -1494,7 +1506,23 @@ class CastExpression extends Expression {
   }
 
   public constant(): Immediate | undefined {
-    return this.expression.constant();
+    // Conversions that change the representation are not folded, except
+    // numeric conversions between ints and floats.
+    if (this.sliceToPointer || this.sliceConversion) {
+      return;
+    }
+    const constant = this.expression.constant();
+    if (constant === undefined) {
+      return;
+    }
+    if (this.floatConversion === 'itof') {
+      const value = this.expression.concreteType.isSigned ? constant | 0 : constant >>> 0;
+      return floatToInt(value);
+    }
+    if (this.floatConversion === 'ftoi') {
+      return;
+    }
+    return constant;
   }
 }
 
