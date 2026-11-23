@@ -885,6 +885,12 @@ class IdentifierType extends Type {
       return false;
     }
 
+    // An unbound type parameter (e.g. `T` in a template declaration)
+    // has no underlying type; it's only unifiable with itself.
+    if (!this.type) {
+      return false;
+    }
+
     // Otherwise check the type we're bound to.
     return this.type.isUnifiableWith(evaluatedType.resolve(), nominal);
   }
