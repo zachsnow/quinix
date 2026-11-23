@@ -180,5 +180,10 @@ MemberExpressionList
         }) ];
     }
 
+// To disambiguate from comparisons (e.g. `g(a < b, c > d)`), type arguments
+// must be followed by a token that cannot start an expression operand.
 TypeArgumentList
-    = "<" _ ts:TypeList _ ">" { return ts; }
+    = "<" _ ts:TypeList _ ">" &TypeArgumentFollow { return ts; }
+
+TypeArgumentFollow
+    = _ ("(" / ")" / "]" / "}" / ";" / "," / ":" / "?" / "==" / "!=" / "&&" / "||" / "[" / "." / "->" / !.)
