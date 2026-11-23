@@ -1,6 +1,6 @@
 import { logger } from "@/lib/logger";
 import { Address, Immediate, Memory } from "@/lib/types";
-import { release, ResolvablePromise } from "@/lib/util";
+import { release } from "@/lib/util";
 import { Compiler } from "@/lowlevel/compiler";
 import { Instruction, Operation, Program, Register } from "./instructions";
 import type { MMU } from "./mmu";
@@ -170,11 +170,6 @@ type VMStepResult = "halt" | "wait" | "continue" | "break";
 
 class VM {
   public readonly stats: Stats = new Stats();
-
-  /**
-   *
-   */
-  private resumeInterrupt?: ResolvablePromise<void>;
 
   // Interrupt table layout @ 0x0000:
   //  byte: enabled
@@ -655,40 +650,19 @@ class VM {
     }
 
     // External interrupts don't advance IP - the IP is already at the
-    // instruction that should execute after the interrupt returns.
+    // instruction that should execute after the interrupt returns. (When
+    // waiting, `wait` has already advanced IP past itself.)
     if (this.prepareInterrupt(interrupt, false)) {
-      // Currently in "wait" mode; this will allow `execute`
-      // to resume from the wait.
-      if (this.resumeInterrupt) {
-        this.resumeInterrupt.resolve();
-        this.resumeInterrupt = undefined;
+      // If we were waiting, the dispatched interrupt wakes the machine.
+      if (this.state.waiting) {
+        this.state.waiting = false;
         log.debug(
           `resuming due to interrupt ${Immediate.toString(interrupt, 1)}...`
         );
-      } else {
-        log.debug(`not waiting`);
       }
-
-      // In any event, since we've already prepared
-      // the interrupt, execution will resume once we return.
       return true;
     }
     return false;
-  }
-
-  /**
-   * Returns a promise that will be resolved when we prepare the
-   * next interrupt.
-   */
-  private async nextInterrupt(): Promise<void> {
-    if (this.resumeInterrupt) {
-      this.critical(`waiting before previous wait has completed`);
-    }
-
-    this.state.waiting = true;
-
-    this.resumeInterrupt = new ResolvablePromise<void>();
-    return this.resumeInterrupt.promise;
   }
 
   private tickPeripherals(): void {
@@ -703,6 +677,24 @@ class VM {
    */
   private async execute(): Promise<VMResult> {
     while (true) {
+      if (this.state.waiting) {
+        // Advance virtual time and tick peripherals. Cycle-based
+        // interrupts (timer) fire via tick(); async interrupts
+        // (keyboard) fire during the release() yield. Either clears
+        // `waiting` when the interrupt is dispatched.
+        this.stats.cycles += this.peripheralFrequency;
+        if (this.maxCycles !== undefined && this.stats.cycles >= this.maxCycles) {
+          this.critical(`exceeded max cycles ${this.maxCycles}`);
+        }
+        this.tickPeripherals();
+        await release();
+        if (this.state.killed) {
+          log.debug(`killed`);
+          return -1;
+        }
+        continue;
+      }
+
       // Pause each step at the peripheral frequency to allow them to run.
       let result = this.step(this.peripheralFrequency);
       this.stats.steps++;
@@ -729,12 +721,12 @@ class VM {
           break;
 
         case "wait":
-          // Advance virtual time and tick peripherals. Cycle-based
-          // interrupts (timer) fire via tick(); async interrupts
-          // (keyboard) fire during the release() yield.
-          this.stats.cycles += this.peripheralFrequency;
-          this.tickPeripherals();
-          await release();
+          // `wait` halts until the next interrupt is dispatched, then
+          // continues at the following instruction. Advance IP past the
+          // `wait` so that the interrupt saves (and returns to) the next
+          // instruction; the top of the loop idles while `waiting` is set.
+          this.state.registers[Register.IP]++;
+          this.state.waiting = true;
           break;
 
         case "halt":
@@ -990,6 +982,8 @@ class VM {
           return "halt";
 
         case Operation.WAIT:
+          // IP is left pointing at `wait`; `execute` advances it and
+          // enters the waiting state.
           return "wait";
 
         case Operation.INT: {

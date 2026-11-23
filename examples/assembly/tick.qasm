@@ -22,7 +22,12 @@ constant r0 @timerControl
 load r0 r0
 constant r1 0x400
 store r0 r1
+
+; Wait forever; `wait` resumes at the next instruction after each interrupt.
+@idle:
 wait
+constant r0 @idle
+jmp r0
 
 ; Interrupt handler.
 @int:
