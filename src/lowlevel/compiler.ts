@@ -11,6 +11,19 @@ import {
 import { Register, Instruction, Operation, Immediate } from '@/vm/instructions';
 import { Storage, Type, SliceType, ArrayType, PointerType, SLICE_DESCRIPTOR_SIZE } from './types';
 
+/**
+ * Thrown when an expression needs more registers than are available. The
+ * compiler does not spill, so this is reported to the user; statements
+ * attach their location as the error propagates.
+ */
+class RegisterExhaustionError extends Error {
+  public located: boolean = false;
+
+  public constructor(message: string = 'expression too complex: ran out of registers') {
+    super(message);
+  }
+}
+
 class RegisterAllocator {
   private unallocatedCallerSave: Register[];
   private allocatedCallerSave: Register[] = [];
@@ -39,6 +52,10 @@ class RegisterAllocator {
     return Array.from(this.allocatedCallerSave);
   }
 
+  public get allocated(): Register[] {
+    return [...this.allocatedCallerSave, ...this.allocatedCalleeSave];
+  }
+
   /**
    * Allocates and returns a fresh register. For now we'll prefer to allocate
    * out of the caller-save registers.
@@ -59,7 +76,7 @@ class RegisterAllocator {
       return r;
     }
 
-    throw new InternalError(`ran out of registers`);
+    throw new RegisterExhaustionError();
   }
 
   /**
@@ -152,6 +169,7 @@ class Compiler {
 
   public readonly registers: RegisterAllocator = new RegisterAllocator();
   private directives: Directive[] = [];
+  private staticData: Directive[] = [];
 
   /**
    * For break statements; currently we don't have "named" breaks.
@@ -259,11 +277,43 @@ class Compiler {
   }
 
   /**
-   * Compile the emitted block under the given reference.
+   * Emits the given words as static (read/write) data, returning a reference
+   * to the data. Static data is placed after the compiled code.
+   *
+   * @param values the words of data.
+   * @param hint a hint to include in the generated label.
+   */
+  public emitStaticData(values: number[], hint?: string): Reference {
+    const reference = this.generateReference(hint);
+    this.staticData.push(new DataDirective(reference, new ImmediatesData(values)));
+    return reference;
+  }
+
+  /**
+   * Returns the emitted code directives.
+   */
+  public compileCode(): Directive[] {
+    return [
+      ...this.directives,
+    ];
+  }
+
+  /**
+   * Returns the emitted static data directives.
+   */
+  public compileStaticData(): Directive[] {
+    return [
+      ...this.staticData,
+    ];
+  }
+
+  /**
+   * Compile the emitted block.
    */
   public compile(): Directive[] {
     return [
-      ...this.directives,
+      ...this.compileCode(),
+      ...this.compileStaticData(),
     ];
   }
 
@@ -487,8 +537,11 @@ class Compiler {
    * @param comment optional comment.
    */
   public emitStaticStore(dr: Register, sr: Register, size: number = 1, comment: string = ''): void {
-    if (size <= 0) {
+    if (size < 0) {
       throw new InternalError(`invalid store ${size}`);
+    }
+    if (size === 0) {
+      return;
     }
 
     // "Unroll" lops of length 1.
@@ -559,8 +612,11 @@ class Compiler {
    * @param comment optional comment.
    */
   public emitStaticCopy(dr: Register, sr: Register, size: number, comment: string = ''): void {
-    if (size <= 0) {
+    if (size < 0) {
       throw new InternalError(`invalid copy ${size}`);
+    }
+    if (size === 0) {
+      return;
     }
 
     // Non-integrals have `size >= 1` (because you can have a 1-byte struct), and must
@@ -802,6 +858,95 @@ class Compiler {
   }
 
   /**
+   * Returns a register whose value is non-zero exactly when the value of the
+   * given type held in `r` is truthy. Single-word values are tested directly;
+   * slices (whose rvalue is the descriptor address) are tested by their data
+   * pointer, which is loaded into a fresh register. Release the result with
+   * `releaseTruthTest`.
+   *
+   * @param r the register holding the value.
+   * @param type the type of the value.
+   */
+  public emitTruthTest(r: Register, type: Type): Register {
+    if (!(type.resolve() instanceof SliceType)) {
+      return r;
+    }
+    const tr = this.allocateRegister();
+    this.emit([
+      new InstructionDirective(Instruction.createOperation(Operation.LOAD, tr, r)).comment('slice pointer for boolean test'),
+    ]);
+    return tr;
+  }
+
+  /**
+   * Releases a register returned by `emitTruthTest`.
+   */
+  public releaseTruthTest(tr: Register, r: Register): void {
+    if (tr !== r) {
+      this.deallocateRegister(tr);
+    }
+  }
+
+  /**
+   * Emits a jump to `target` when the value of the given type in `r` is
+   * falsy (`JZ`) or truthy (`JNZ`). Does not deallocate `r`.
+   *
+   * @param operation `Operation.JZ` or `Operation.JNZ`.
+   * @param r the register holding the value.
+   * @param type the type of the value.
+   * @param target the reference to jump to.
+   */
+  public emitBranch(operation: Operation.JZ | Operation.JNZ, r: Register, type: Type, target: Reference): void {
+    const tr = this.emitTruthTest(r, type);
+    const jr = this.allocateRegister();
+    this.emit([
+      new ConstantDirective(jr, new ReferenceConstant(target)),
+      new InstructionDirective(Instruction.createOperation(operation, undefined, tr, jr)),
+    ]);
+    this.deallocateRegister(jr);
+    this.releaseTruthTest(tr, r);
+  }
+
+  /**
+   * Emits an unconditional jump to `target`.
+   *
+   * @param target the reference to jump to.
+   */
+  public emitJump(target: Reference): void {
+    const jr = this.allocateRegister();
+    this.emit([
+      new ConstantDirective(jr, new ReferenceConstant(target)),
+      new InstructionDirective(Instruction.createOperation(Operation.JMP, undefined, jr)),
+    ]);
+    this.deallocateRegister(jr);
+  }
+
+  /**
+   * Emits a check that `lr <= hr` (unsigned), halting with a bounds error
+   * otherwise. Used for slice expressions `a[lo:hi]`.
+   *
+   * @param lr the register holding the lower value.
+   * @param hr the register holding the upper value.
+   */
+  public emitOrderCheck(lr: Register, hr: Register, comment: string = ''): void {
+    const tr = this.allocateRegister();
+    const er = this.allocateRegister();
+    const endRef = this.generateReference('order_check_end');
+
+    this.emit([
+      new InstructionDirective(Instruction.createOperation(Operation.GT, tr, lr, hr)).comment(comment),
+      new ConstantDirective(er, new ReferenceConstant(endRef)),
+      new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, tr, er)),
+      new ConstantDirective(Compiler.RET, new ImmediateConstant(Compiler.BOUNDS_ERROR)).comment('bounds error'),
+      new InstructionDirective(Instruction.createOperation(Operation.HALT)),
+      new LabelDirective(endRef),
+    ]);
+
+    this.deallocateRegister(er);
+    this.deallocateRegister(tr);
+  }
+
+  /**
    * Emits a check that the new length for an array fits within
    * the array's capacity.
    *
@@ -849,7 +994,7 @@ abstract class StorageCompiler extends Compiler {
 
   /**
    * Emits code to convert an array to a slice descriptor.
-   * Array layout: [length][data...]
+   * Array layout: [data...]
    * Slice layout: [pointer][length][capacity]
    *
    * @param arrayReg Register containing the array address. Deallocated after use.
@@ -987,14 +1132,11 @@ class GlobalCompiler extends StorageCompiler {
   }
 
   public compileData(): Directive[] {
+    const directives = this.compileStaticData();
     if (this.temporaryStorage) {
-      return [new DataDirective(this.temporaryReference, new ImmediatesData(new Array(this.temporaryStorage).fill(0)))];
+      directives.push(new DataDirective(this.temporaryReference, new ImmediatesData(new Array(this.temporaryStorage).fill(0))));
     }
-    return [];
-  }
-
-  public compileCode(): Directive[] {
-    return super.compile();
+    return directives;
   }
 
   public compile(): Directive[] {
@@ -1176,13 +1318,33 @@ class FunctionCompiler extends StorageCompiler {
 
   protected epilogue(): Directive[] {
     const r = this.allocateRegister();
+
+    // At the return label SP points at the saved frame start, directly
+    // below the callee-save registers (pushed in ascending order).
+    const restoreCalleeSaveRegisters: Directive[] = [];
+    const calleeSave = this.registers.calleeSave;
+    if (calleeSave.length) {
+      restoreCalleeSaveRegisters.push(...this.pop(r, 'pop frame start'));
+      [...calleeSave].reverse().forEach((cr) => {
+        restoreCalleeSaveRegisters.push(...this.pop(cr, 'pop callee-save register'));
+      });
+      restoreCalleeSaveRegisters.push(
+        new InstructionDirective(Instruction.createOperation(Operation.MOV, Compiler.SP, r)).comment('restore sp'),
+      );
+    }
+    else {
+      restoreCalleeSaveRegisters.push(
+        new InstructionDirective(Instruction.createOperation(Operation.LOAD, Compiler.SP, Compiler.SP)).comment('restore sp'),
+      );
+    }
+
     const directives: Directive[] = [
       // This is the label that return statements within the function jump to.
       new LabelDirective(this.createReference('return')),
 
-      // Deallocate storage; this deallocates all callee save registers, temporary storage,
-      // local storage.
-      new InstructionDirective(Instruction.createOperation(Operation.LOAD, Compiler.SP, Compiler.SP)).comment('restore sp'),
+      // Restore callee-save registers and deallocate storage (callee-save area,
+      // temporary storage, local storage).
+      ...restoreCalleeSaveRegisters,
 
       // Recover return-to address.
       ...this.pop(r, 'pop return address'),
@@ -1200,11 +1362,15 @@ class FunctionCompiler extends StorageCompiler {
   }
 
   public compile(reference?: Reference): Directive[] {
+    if (this.registers.allocated.length) {
+      throw new InternalError(`${this.prefix}: leaked registers ${this.registers.allocated.join(', ')}`);
+    }
     return [
       new LabelDirective(reference || new Reference(this.prefix)),
       ...this.prologue(),
-      ...super.compile(),
+      ...this.compileCode(),
       ...this.epilogue(),
+      ...this.compileStaticData(),
     ];
   }
 }
@@ -1253,5 +1419,5 @@ class InterruptCompiler extends FunctionCompiler {
 }
 
 export {
-  Compiler, StorageCompiler, InterruptCompiler, FunctionCompiler, GlobalCompiler, RegisterAllocator,
+  Compiler, StorageCompiler, InterruptCompiler, FunctionCompiler, GlobalCompiler, RegisterAllocator, RegisterExhaustionError,
 }

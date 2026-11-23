@@ -356,6 +356,47 @@ describe('Error Recovery', () => {
     expect(result.errors.length).toBeGreaterThanOrEqual(2);
   });
 
+  test('unary minus on a non-number reports one error', () => {
+    const program = LowLevelProgram.parse(`
+      function main(): byte {
+        var p: * byte = null;
+        var q: * byte = -p;
+        return 0;
+      }
+    `, 'test.qll');
+    const errors = program.typecheck().errors.map((e) => e.text);
+    expect(errors).toEqual(['expected numeric type, actual * byte']);
+  });
+
+  test('errors in template instantiations keep unary expression locations', () => {
+    const program = LowLevelProgram.parse(`
+      function neg<T>(x: T): T {
+        return -x;
+      }
+      function main(): byte {
+        var p: * byte = null;
+        neg(p);
+        return 0;
+      }
+    `, 'test.qll');
+    const errors = program.typecheck().errors;
+    const error = errors.find((e) => e.text.includes('expected numeric type'));
+    expect(error).toBeDefined();
+    expect(String(error!.location)).toContain('test.qll(3)');
+  });
+
+  test('index error reports the index type', () => {
+    const program = LowLevelProgram.parse(`
+      function main(): byte {
+        var a: byte[2] = [1, 2];
+        var p: * byte = null;
+        return a[p];
+      }
+    `, 'test.qll');
+    const errors = program.typecheck().errors.map((e) => e.text);
+    expect(errors).toEqual(['index expected integer type, actual * byte']);
+  });
+
   test('error messages include location', () => {
     const result = compileQLL(`
       function main(): byte {

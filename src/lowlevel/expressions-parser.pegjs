@@ -83,7 +83,6 @@ UnaryOperator
     / "-"
     / "!"
     / "&"
-    / "!"
     / LenToken
     / CapacityToken
 
@@ -144,14 +143,16 @@ BitwiseOperator
     = op:"|" !"|" { return op; }
     / op:"&" !"&" { return op; }
 
-LogicalExpression
-    = e:BitwiseExpression tail:(_ LogicalOperator _ BitwiseExpression)* {
+// `&&` binds more tightly than `||`.
+LogicalAndExpression
+    = e:BitwiseExpression tail:(_ "&&" _ BitwiseExpression)* {
         return BinaryExpression.build(e, tail.map((t: any) => [t[1], t[3]])).at(location(), text(), options);
     }
 
-LogicalOperator
-    = "&&"
-    / "||"
+LogicalExpression
+    = e:LogicalAndExpression tail:(_ "||" _ LogicalAndExpression)* {
+        return BinaryExpression.build(e, tail.map((t: any) => [t[1], t[3]])).at(location(), text(), options);
+    }
 
 ConditionalExpression
     = condition:LogicalExpression tail:(_ "?" _ Expression _ ":" _ Expression)* {
@@ -178,5 +179,10 @@ MemberExpressionList
         }) ];
     }
 
+// To disambiguate from comparisons (e.g. `g(a < b, c > d)`), type arguments
+// must be followed by a token that cannot start an expression operand.
 TypeArgumentList
-    = "<" _ ts:TypeList _ ">" { return ts; }
+    = "<" _ ts:TypeList _ ">" &TypeArgumentFollow { return ts; }
+
+TypeArgumentFollow
+    = _ ("(" / ")" / "]" / "}" / ";" / "," / ":" / "?" / "==" / "!=" / "&&" / "||" / "[" / "." / "->" / !.)

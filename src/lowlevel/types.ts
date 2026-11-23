@@ -65,6 +65,42 @@ abstract class Type extends Syntax {
   }
 
   /**
+   * Checks whether a value of this type can be assigned to (or passed as)
+   * a value of the given type. This is convertibility plus the implicit
+   * array-to-slice conversions `T[N] -> T[]` and `* T[N] -> T[]`, which are
+   * only allowed at the top level of an assignment, argument, return, or
+   * initializer (where the compiler emits the conversion).
+   *
+   * @param type the destination type.
+   */
+  public isAssignableTo(type: Type): boolean {
+    return this.isConvertibleTo(type) || Type.isSliceConversion(this, type);
+  }
+
+  /**
+   * Returns whether assigning a `source` value to a `destination` requires
+   * an implicit array-to-slice conversion.
+   *
+   * @param source the source type.
+   * @param destination the destination type.
+   */
+  public static isSliceConversion(source: Type, destination: Type): boolean {
+    const cDestination = destination.resolve();
+    if (!(cDestination instanceof SliceType)) {
+      return false;
+    }
+
+    let cSource = source.resolve();
+    if (cSource instanceof PointerType) {
+      cSource = cSource.dereference().resolve();
+    }
+    if (cSource instanceof ArrayType) {
+      return cSource.index().isConvertibleTo(cDestination.index());
+    }
+    return false;
+  }
+
+  /**
    * Resolves identifier types to their underlying scalar type.
    */
   public resolve(): Type {
@@ -126,6 +162,22 @@ abstract class Type extends Syntax {
   }
 
   /**
+   * Whether this type is a non-float numeric type (`byte`, `int`, or an alias).
+   * Integer types can be used as indices and sizes.
+   */
+  public get isInteger(): boolean {
+    return this.isConvertibleTo(Type.Byte) || this.isConvertibleTo(Type.Int);
+  }
+
+  /**
+   * Whether a function returning this type returns it through a hidden,
+   * caller-provided destination pointer (multi-word, non-void values).
+   */
+  public get returnsByPointer(): boolean {
+    return !this.integral && !this.isFloat && !this.isConvertibleTo(Type.Void);
+  }
+
+  /**
    * Whether this type is a floating point type.
    */
   public get isFloat(): boolean {
@@ -149,6 +201,16 @@ abstract class Type extends Syntax {
 
   public get err(): boolean {
     return false;
+  }
+
+  /**
+   * Returns a string representation of this type in which all type
+   * identifiers are fully qualified. Used to key and mangle template
+   * instantiations so that same-named types in different namespaces
+   * do not collide.
+   */
+  public toQualifiedString(): string {
+    return this.toString();
   }
 }
 
@@ -303,6 +365,10 @@ class VariableType extends Type {
       return `'${this.id} -> ${this.binding}`;
     }
     return `'${this.id}`;
+  }
+
+  public toQualifiedString(): string {
+    return this.binding ? this.binding.toQualifiedString() : this.toString();
   }
 
   public substitute(typeTable: TypeTable): Type {
@@ -546,6 +612,10 @@ class TemplateInstantiationType extends Type {
   public toString() {
     return `(${this.type})<${this.typeArguments.join(', ')}>`;
   }
+
+  public toQualifiedString(): string {
+    return `(${this.type.toQualifiedString()})<${this.typeArguments.map((t) => t.toQualifiedString()).join(', ')}>`;
+  }
 }
 writeOnce(TemplateInstantiationType, 'instantiatedType', true);
 
@@ -621,6 +691,10 @@ class DotType extends Type {
 
   public toString() {
     return `(${this.type}).${this.identifier}`;
+  }
+
+  public toQualifiedString(): string {
+    return `(${this.type.toQualifiedString()}).${this.identifier}`;
   }
 
   public get scalar(): boolean {
@@ -704,6 +778,11 @@ class FunctionType extends Type {
   public toString() {
     const args = this.argumentTypes.map((arg) => arg.toString()).join(', ');
     return `(${args}) => ${this.returnType}`;
+  }
+
+  public toQualifiedString(): string {
+    const args = this.argumentTypes.map((arg) => arg.toQualifiedString()).join(', ');
+    return `(${args}) => ${this.returnType.toQualifiedString()}`;
   }
 }
 
@@ -846,6 +925,10 @@ class IdentifierType extends Type {
   public toString() {
     return this.identifier;
   }
+
+  public toQualifiedString(): string {
+    return this.qualifiedIdentifier ?? this.identifier;
+  }
 }
 writeOnce(IdentifierType, 'qualifiedIdentifier', true);
 writeOnce(IdentifierType, 'type', true);
@@ -876,14 +959,6 @@ class PointerType extends Type {
       return this.type.isUnifiableWith(type.type, nominal);
     }
 
-    // Pointers to arrays are convertible to slices: * T[N] → T[]
-    if (type instanceof SliceType) {
-      const deref = this.type.resolve();
-      if (deref instanceof ArrayType) {
-        return deref.index().isUnifiableWith(type.index(), nominal);
-      }
-    }
-
     return false;
   }
 
@@ -893,6 +968,10 @@ class PointerType extends Type {
 
   public toString() {
     return `* ${this.type}`;
+  }
+
+  public toQualifiedString(): string {
+    return `* ${this.type.toQualifiedString()}`;
   }
 
   public substitute(typeTable: TypeTable): Type {
@@ -928,11 +1007,6 @@ class ArrayType extends Type {
       return this.type.isUnifiableWith(type.type, nominal) && this.length === type.length;
     }
 
-    // Arrays also unify with slices of the same element type (implicit conversion).
-    if (type instanceof SliceType) {
-      return this.type.isUnifiableWith(type.index(), nominal);
-    }
-
     return false;
   }
 
@@ -954,6 +1028,10 @@ class ArrayType extends Type {
 
   public toString() {
     return `${this.type}[${Immediate.toString(this.length, 1)}]`;
+  }
+
+  public toQualifiedString(): string {
+    return `${this.type.toQualifiedString()}[${Immediate.toString(this.length, 1)}]`;
   }
 }
 
@@ -980,31 +1058,7 @@ class SliceType extends Type {
       return true;
     }
 
-    if (type instanceof StructType) {
-      if (type.members.length !== 3) {
-        return false;
-      }
-
-      const pointer = type.members[0];
-      const length = type.members[1];
-      const capacity = type.members[2];
-
-      if (pointer.identifier !== 'pointer' ||
-          length.identifier !== 'length' ||
-          capacity.identifier !== 'capacity') {
-        return false;
-      }
-
-      const pointerType = pointer.type.resolve();
-      if (!(pointerType instanceof PointerType)) {
-        return false;
-      }
-
-      // Don't need to check element type unification here, just shape
-      return true;
-    }
-
-    return false;
+    return type instanceof StructType && type.sliceShape !== undefined;
   }
 
   /**
@@ -1023,13 +1077,11 @@ class SliceType extends Type {
       };
     }
 
-    if (type instanceof StructType && this.isSliceLike(type)) {
+    const shape = type instanceof StructType ? type.sliceShape : undefined;
+    if (type instanceof StructType && shape) {
       // Struct layout: compute offsets from member positions
-      const pointer = type.members[0];
-      const pointerType = pointer.type.resolve() as PointerType;
-
       return {
-        elementType: pointerType.dereference(),
+        elementType: shape.pointer.dereference(),
         lengthOffset: type.members[0].type.size,  // After pointer field
         capacityOffset: type.members[0].type.size + type.members[1].type.size,  // After pointer + length
       };
@@ -1059,36 +1111,7 @@ class SliceType extends Type {
     // Slices also unify with structs that have the same shape:
     // struct { pointer: * T; length: byte; capacity: byte; }
     if (type instanceof StructType) {
-      if (type.members.length !== 3) {
-        return false;
-      }
-
-      const pointer = type.members[0];
-      const length = type.members[1];
-      const capacity = type.members[2];
-
-      if (pointer.identifier !== 'pointer' ||
-          length.identifier !== 'length' ||
-          capacity.identifier !== 'capacity') {
-        return false;
-      }
-
-      // Check types: pointer should be * elementType, length and capacity should be byte
-      const pointerType = pointer.type.resolve();
-      if (!(pointerType instanceof PointerType)) {
-        return false;
-      }
-
-      if (!pointerType.dereference().isUnifiableWith(this.type, nominal)) {
-        return false;
-      }
-
-      if (!length.type.isUnifiableWith(Type.Byte, nominal) ||
-          !capacity.type.isUnifiableWith(Type.Byte, nominal)) {
-        return false;
-      }
-
-      return true;
+      return type.unifiesWithSlice(this, nominal);
     }
 
     return false;
@@ -1119,6 +1142,10 @@ class SliceType extends Type {
 
   public toString() {
     return `${this.type}[]`;
+  }
+
+  public toQualifiedString(): string {
+    return `${this.type.toQualifiedString()}[]`;
   }
 }
 
@@ -1182,38 +1209,48 @@ class StructType extends Type {
     // Structs with the shape { pointer: * T; length: byte; capacity: byte; }
     // unify with SliceType T[].
     if (type instanceof SliceType) {
-      if (this.members.length !== 3) {
-        return false;
-      }
-
-      const pointer = this.members[0];
-      const length = this.members[1];
-      const capacity = this.members[2];
-
-      if (pointer.identifier !== 'pointer' ||
-          length.identifier !== 'length' ||
-          capacity.identifier !== 'capacity') {
-        return false;
-      }
-
-      const pointerType = pointer.type.resolve();
-      if (!(pointerType instanceof PointerType)) {
-        return false;
-      }
-
-      if (!pointerType.dereference().isUnifiableWith(type.index(), nominal)) {
-        return false;
-      }
-
-      if (!length.type.isUnifiableWith(Type.Byte, nominal) ||
-          !capacity.type.isUnifiableWith(Type.Byte, nominal)) {
-        return false;
-      }
-
-      return true;
+      return this.unifiesWithSlice(type, nominal);
     }
 
     return false;
+  }
+
+  /**
+   * If this struct has the canonical slice shape
+   * `{ pointer: * T; length: ...; capacity: ...; }`, returns its members.
+   *
+   * Note: uses the full field names `length` and `capacity` because `cap`
+   * and `len` are operators.
+   */
+  public get sliceShape(): { pointer: PointerType; length: Member; capacity: Member; } | undefined {
+    if (this.members.length !== 3) {
+      return;
+    }
+    const [pointer, length, capacity] = this.members;
+    if (pointer.identifier !== 'pointer' || length.identifier !== 'length' || capacity.identifier !== 'capacity') {
+      return;
+    }
+    const pointerType = pointer.type.resolve();
+    if (!(pointerType instanceof PointerType)) {
+      return;
+    }
+    return { pointer: pointerType, length, capacity };
+  }
+
+  /**
+   * Whether this struct has the slice shape with element type unifiable with
+   * the given slice's element type and `byte` length and capacity.
+   */
+  public unifiesWithSlice(slice: SliceType, nominal: boolean): boolean {
+    const shape = this.sliceShape;
+    if (!shape) {
+      return false;
+    }
+    return (
+      shape.pointer.dereference().isUnifiableWith(slice.index(), nominal) &&
+      shape.length.type.isUnifiableWith(Type.Byte, nominal) &&
+      shape.capacity.type.isUnifiableWith(Type.Byte, nominal)
+    );
   }
 
   public offset(identifier: string): number {
@@ -1245,6 +1282,13 @@ class StructType extends Type {
     }).join('\n');
 
     return 'struct {' + indent('\n' + members) + '\n}';
+  }
+
+  public toQualifiedString(): string {
+    const members = this.members.map((member) => {
+      return `${member.identifier}: ${member.type.toQualifiedString()};`;
+    }).join(' ');
+    return `struct { ${members} }`;
   }
 
   public substitute(typeTable: TypeTable): Type {

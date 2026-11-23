@@ -21,7 +21,7 @@ import { Expression, StringLiteralExpression } from './expressions';
 import { BlockStatement } from './statements';
 import { TypeChecker, KindChecker, Source } from './typechecker';
 import { Syntax } from '@/lib/util';
-import { Compiler, FunctionCompiler, InterruptCompiler, GlobalCompiler, StorageCompiler } from './compiler';
+import { Compiler, FunctionCompiler, InterruptCompiler, GlobalCompiler, StorageCompiler, RegisterExhaustionError } from './compiler';
 import { parse } from './parser';
 import { TypeTable } from './tables';
 
@@ -145,6 +145,14 @@ abstract class NamedDeclaration extends Declaration {
 abstract class BaseValueDeclaration extends NamedDeclaration {
   public abstract get storage(): Storage;
   public abstract get type(): Type;
+
+  /**
+   * Whether this declaration is a definition (as opposed to a pre-declaration
+   * without a body or initializer).
+   */
+  public get isDefinition(): boolean {
+    return true;
+  }
 }
 
 /**
@@ -179,8 +187,6 @@ class TypeDeclaration extends BaseTypeDeclaration {
 }
 
 class TemplateTypeDeclaration extends BaseTypeDeclaration {
-  private context!: TypeChecker;
-
   public constructor(
     identifier: string,
     private readonly typeVariables: readonly string[],
@@ -226,7 +232,6 @@ class TemplateTypeDeclaration extends BaseTypeDeclaration {
     return `type <${this.typeVariables.join(', ')}>${this.identifier} = ${this.type};`;
   }
 }
-writeOnce(TemplateTypeDeclaration, 'context');
 
 /**
  * A global value declaration. Globals can either be pre-declarations,
@@ -248,6 +253,10 @@ class GlobalDeclaration extends BaseValueDeclaration {
     return 'global';
   }
 
+  public get isDefinition(): boolean {
+    return !!this.expression;
+  }
+
   public kindcheck(context: TypeChecker) {
     this.type.kindcheck(context, new KindChecker());
   }
@@ -264,7 +273,7 @@ class GlobalDeclaration extends BaseValueDeclaration {
 
     const expressionContext = context.recordReferences();
     const type = this.expression.typecheck(expressionContext, this.type);
-    if (!type.isConvertibleTo(this.type)) {
+    if (!type.isAssignableTo(this.type)) {
       this.error(context, `expected ${this.type}, actual ${type}`)
     }
 
@@ -362,12 +371,26 @@ class GlobalDeclaration extends BaseValueDeclaration {
   }
 
   public compileInit(): Directive[] {
-    const compiler = this.compileInitCompiler();
+    const compiler = this.compileInitCompilerLocated();
     return compiler ? compiler.compile() : [];
   }
 
+  private compileInitCompilerLocated(): GlobalCompiler | null {
+    try {
+      return this.compileInitCompiler();
+    }
+    catch (e) {
+      if (e instanceof RegisterExhaustionError && !e.located) {
+        const located = new RegisterExhaustionError(this.withLocation(e.message));
+        located.located = true;
+        throw located;
+      }
+      throw e;
+    }
+  }
+
   public compileInitSeparate(): { code: Directive[], data: Directive[] } {
-    const compiler = this.compileInitCompiler();
+    const compiler = this.compileInitCompilerLocated();
     if (!compiler) {
       return { code: [], data: [] };
     }
@@ -421,6 +444,10 @@ class FunctionDeclaration extends BaseValueDeclaration {
 
   public get storage(): Storage {
     return 'function';
+  }
+
+  public get isDefinition(): boolean {
+    return !!this.block;
   }
 
   public get type(): FunctionType {
@@ -500,7 +527,7 @@ class FunctionDeclaration extends BaseValueDeclaration {
     });
 
     // If we return a non-integral, we instead pass a pointer to the place to write the return value.
-    if (!this.returnType.integral && !this.returnType.isFloat && !this.returnType.isConvertibleTo(Type.Void)) {
+    if (this.returnType.returnsByPointer) {
       parameters.unshift({
         identifier: '$return',
         size: 1,
@@ -659,7 +686,7 @@ class TemplateFunctionDeclaration extends BaseValueDeclaration {
     }
 
     // If we have already checked this instantiation, we're done.
-    const identifier = `${this.identifier}<${type}>`;
+    const identifier = `${this.identifier}<${type.toQualifiedString()}>`;
     const instantiation = this.instantiations.find((instantiation) => {
       return identifier === instantiation.identifier;
     });
@@ -716,7 +743,6 @@ class TemplateFunctionDeclaration extends BaseValueDeclaration {
     return `function ${this.identifier}<${this.typeVariables.join(', ')}>(${args}): ${this.returnType} ${this.block}`;
   }
 }
-writeOnce(FunctionDeclaration, 'context');
 
 class UsingDeclaration extends Declaration {
   private resolvedIdentifier?: string;
@@ -949,26 +975,18 @@ class NamespaceDeclaration extends NamedDeclaration {
     const namespaces = this.root.getNamespaces(namespaceIdentifier);
 
     // Now we look up the final identifier in all of the namespace declarations.
-    const objects = namespaces.map((namespace) => {
-      return namespace.declarations.find((declaration): declaration is T => {
-        if (declaration instanceof cls) {
-          if ((declaration as T).identifier === identifier) {
-            return true;
-          }
-        }
-        return false;
+    const objects = flatten(namespaces.map((namespace) => {
+      return namespace.declarations.filter((declaration): declaration is T => {
+        return declaration instanceof cls && (declaration as T).identifier === identifier;
       });
-    }).filter((object): object is T => !!object);
+    }));
 
-    if (objects.length > 1) {
-      throw new InternalError(`multiple definitions: ${objects.join(', ')}`);
-    }
-    else if (objects.length === 1) {
-      return objects[0];
-    }
-    else {
-      return;
-    }
+    // There may be pre-declarations as well as a definition; prefer the definition.
+    // Duplicate definitions are reported by `LowLevelProgram.checkDuplicates`.
+    const definition = objects.find((object) => {
+      return !(object instanceof BaseValueDeclaration) || object.isDefinition;
+    });
+    return definition || objects[0];
   }
 
   public get allDeclarations(): Declaration[] {
@@ -1085,6 +1103,7 @@ class LowLevelProgram {
     // Kindcheck and typecheck all definitions.
     try {
       this.globalNamespace.kindcheck(context);
+      this.checkDuplicates(context);
       this.globalNamespace.typecheck(context);
     }
     catch (e) {
@@ -1106,6 +1125,41 @@ class LowLevelProgram {
 
     this.typechecked = true;
     return context;
+  }
+
+  /**
+   * Reports duplicate type and value declarations. A value may have any number
+   * of pre-declarations (with matching types) but at most one definition.
+   *
+   * @param context the type checking context.
+   */
+  private checkDuplicates(context: TypeChecker): void {
+    const types: { [qualifiedIdentifier: string]: BaseTypeDeclaration } = {};
+    const values: { [qualifiedIdentifier: string]: BaseValueDeclaration[] } = {};
+
+    // Builtin declarations may be included more than once when programs are concatenated.
+    Array.from(new Set(this.declarations)).forEach((declaration) => {
+      if (declaration instanceof BaseTypeDeclaration) {
+        const qualifiedIdentifier = declaration.qualifiedIdentifier;
+        if (types[qualifiedIdentifier]) {
+          declaration.error(context, `duplicate type ${qualifiedIdentifier}`);
+        }
+        else {
+          types[qualifiedIdentifier] = declaration;
+        }
+      }
+      else if (declaration instanceof BaseValueDeclaration) {
+        const qualifiedIdentifier = declaration.qualifiedIdentifier;
+        const previous = values[qualifiedIdentifier] || [];
+        if (declaration.isDefinition && previous.some((d) => d.isDefinition)) {
+          declaration.error(context, `duplicate definition of ${qualifiedIdentifier}`);
+        }
+        else if (previous.some((d) => d.storage !== declaration.storage || !d.type.isEqualTo(declaration.type))) {
+          declaration.error(context, `declaration of ${qualifiedIdentifier} does not match previous declaration`);
+        }
+        values[qualifiedIdentifier] = [...previous, declaration];
+      }
+    });
   }
 
   private livenessAnalysis(globalDeclarations: GlobalDeclaration[], functionDeclarations: FunctionDeclaration[]): void {
