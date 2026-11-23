@@ -37,6 +37,9 @@ echo "Creating disk image..."
 # Create QFS image from the dist directory
 $QFS create image/disk.qfs --from image/dist
 
+# Mark the user programs executable (required by the kernel loader).
+bun run image/mark-exec.ts image/disk.qfs $(cd image/dist && ls bin/*.qbin)
+
 echo ""
 echo "Done. Image: image/disk.qfs"
 echo ""

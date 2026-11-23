@@ -442,6 +442,16 @@ function main(): byte {
 }
 `;
 
+const FAULT = `
+function main(): byte {
+  lib::print("about to fault\\n");
+  var bad = <unsafe * byte>0x9500;
+  *bad = 0x42;
+  lib::print("unreachable\\n");
+  return 0;
+}
+`;
+
 function count(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1;
 }
@@ -505,6 +515,14 @@ describe('Kernel: end-to-end', () => {
     const run = await runKernel(disk, [...lines, 'run /bin/foreign'], 100_000_000);
     expect(count(run.output, 'leak ok')).toBe(runs);
     expectAllPass(run.output, ['foreign-handles']);
+  });
+
+  test('a faulting process is killed and the kernel continues', async () => {
+    const disk = baseDisk().addProgram('/bin/fault', FAULT).addProgram('/bin/hello', HELLO);
+    const run = await runKernel(disk, ['run /bin/fault', 'run /bin/fault', 'run /bin/hello']);
+    expect(count(run.output, 'process: fault at')).toBe(2);
+    expect(run.output).not.toContain('unreachable');
+    expect(run.output).toContain('hello from user');
   });
 
   test('spawn runs a child concurrently with its parent', async () => {
