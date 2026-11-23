@@ -1,6 +1,6 @@
 import { logger } from "@/lib/logger";
 import { Address, Memory, Offset } from "@/lib/types";
-import { Immediate, Instruction } from "./instructions";
+import { Immediate, Instruction, Operation, Register } from "./instructions";
 import type { Interrupt } from "./vm";
 import { FaultReason, VM } from "./vm";
 
@@ -489,6 +489,72 @@ class DisplayPeripheral extends Peripheral {
   }
 }
 
-export { BufferedPeripheral, ClockPeripheral, DisplayPeripheral, Peripheral, TimerPeripheral };
+/**
+ * Triggers the host debugger on `int 0x3`; platform-independent.
+ */
+class DebugBreakPeripheral extends Peripheral {
+  public readonly name = "debug-break";
+  public readonly identifier = 0x00000002;
+
+  public readonly io = 0x01;
+  public readonly shared = 0x0;
+  public readonly interrupt: Interrupt = 0x3;
+
+  private readonly CONTROL_ADDR = 0x0;
+
+  private readonly COMPLETE = 0x0;
+  private readonly BREAK = 0x1;
+  private readonly PENDING = 0x2;
+  private readonly ERROR = 0x3;
+
+  public notify(address: Address): void {
+    if (!this.mapping) {
+      this.unmapped();
+    }
+
+    // Verify we are attempting to write.
+    const control = this.mapping.view[this.CONTROL_ADDR];
+    if (control !== this.BREAK) {
+      log.debug(`${this.name}: invalid control ${Immediate.toString(control)}`);
+      this.mapping.view[this.CONTROL_ADDR] = this.ERROR;
+      return;
+    }
+
+    // Mark pending.
+    this.mapping.view[this.CONTROL_ADDR] = this.PENDING;
+
+    debugger; // DebugBreakPeripheral: Break!
+
+    // Make this non-blocking for "realism".
+    setTimeout(() => {
+      if (!this.mapping) {
+        this.unmapped();
+      }
+      this.mapping.view[this.CONTROL_ADDR] = this.COMPLETE;
+    });
+  }
+
+  public get interruptHandler(): Instruction[] {
+    if (!this.mapping || !this.vm) {
+      this.unmapped();
+    }
+
+    // Map a handler that simply triggers a break; that way programs
+    // can use `int 0x3` to trigger the debugger.
+    return [
+      Instruction.createOperation(Operation.CONSTANT, Register.R0),
+      Instruction.createImmediate(this.mapping.base + this.CONTROL_ADDR),
+      Instruction.createOperation(Operation.CONSTANT, Register.R1),
+      Instruction.createImmediate(0x1),
+      Instruction.createOperation(Operation.STORE, Register.R0, Register.R1),
+
+      Instruction.createOperation(Operation.CONSTANT, Register.R0),
+      Instruction.createImmediate(0x0),
+      Instruction.createOperation(Operation.INT, undefined, Register.R0),
+    ];
+  }
+}
+
+export { BufferedPeripheral, ClockPeripheral, DebugBreakPeripheral, DisplayPeripheral, Peripheral, TimerPeripheral };
 export type { DisplayRenderer, PeripheralMapping };
 

@@ -13,11 +13,12 @@ import sharedBuffered from '@/../shared/buffered.qll' with { type: 'text' };
 import sharedAlloc from '@/../shared/alloc.qll' with { type: 'text' };
 import bareConsole from '@/../bare/console.qll' with { type: 'text' };
 import bareAlloc from '@/../bare/alloc.qll' with { type: 'text' };
+import bareWait from '@/../bare/wait.qll' with { type: 'text' };
 import entrypoint from '@/../bare/entrypoint.qasm' with { type: 'text' };
 
-const stdlib = [sharedStd, sharedBuffered, sharedAlloc, bareConsole, bareAlloc].join('\n');
+const stdlib = [bareWait, sharedStd, sharedBuffered, sharedAlloc, bareConsole, bareAlloc].join('\n');
 import { BrowserInputPeripheral, BrowserOutputPeripheral, createCanvasRenderer } from './peripherals';
-import { DisplayPeripheral } from '@/vm/peripherals';
+import { ClockPeripheral, DebugBreakPeripheral, DisplayPeripheral, TimerPeripheral } from '@/vm/peripherals';
 
 type BrowserVMOptions = {
   cycles?: number;
@@ -33,7 +34,12 @@ function createBrowserVM(options?: BrowserVMOptions): VM {
 
   return new VM({
     cycles: options?.cycles,
+    // Same order as the server tools, so bare/console.qll's fixed
+    // addresses (output at 0x303, input at 0x403) are correct.
     peripherals: [
+      new TimerPeripheral(),
+      new ClockPeripheral(),
+      new DebugBreakPeripheral(),
       new BrowserOutputPeripheral(options?.outputSelector),
       new BrowserInputPeripheral(options?.inputContainerSelector),
     ],
