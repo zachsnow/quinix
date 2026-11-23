@@ -1889,7 +1889,7 @@ class UnaryExpression extends Expression {
     return new UnaryExpression(
       this.operator,
       this.expression.substitute(typeTable),
-    )
+    ).at(this.location);
   }
 
   public get isNumericLiteral(): boolean {
@@ -1907,8 +1907,10 @@ class UnaryExpression extends Expression {
           return type;
         }
 
-        this.error(context, `expected numeric type, actual ${type}`);
-        return Type.Byte;
+        if (!type.err) {
+          this.error(context, `expected numeric type, actual ${type}`);
+        }
+        return Type.Error;
       }
       case '!': {
         if (!type.booleanTest()) {
