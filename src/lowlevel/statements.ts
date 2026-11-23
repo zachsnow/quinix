@@ -790,8 +790,8 @@ class DeleteStatement extends Statement {
     const type = this.expression.typecheck(context);
     const cType = type.resolve();
 
-    if (!(cType instanceof PointerType) && !(cType instanceof ArrayType) && !(cType instanceof SliceType)) {
-      this.error(context, `expected array, slice, or pointer type, actual ${type}`);
+    if (!(cType instanceof PointerType) && !(cType instanceof SliceType)) {
+      this.error(context, `expected slice or pointer type, actual ${type}`);
     }
 
     // For slices, we need to zero out the descriptor fields, so it must be assignable
