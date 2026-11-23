@@ -627,7 +627,7 @@ class ArrayLiteralExpression extends Expression {
     const expressions = this.expressions.slice(1);
 
     // Check the first expression.
-    const initialElementType = expression.typecheck(context);
+    const initialElementType = expression.typecheck(context, elementType);
     if (elementType && !initialElementType.isAssignableTo(elementType)) {
       this.error(context, `expected ${elementType}, actual ${initialElementType}`);
     }
@@ -637,7 +637,7 @@ class ArrayLiteralExpression extends Expression {
 
     // Check the rest of the expressions.
     expressions.forEach((expression) => {
-      const actualType = expression.typecheck(context);
+      const actualType = expression.typecheck(context, actualElementType);
       if (!actualType.isAssignableTo(actualElementType)) {
         this.error(context, `expected ${actualElementType}, actual ${actualType}`);
       }
@@ -2832,9 +2832,18 @@ class ConditionalExpression extends Expression {
       this.error(context, `type ${conditionType} cannot be used in boolean context`);
     }
 
-    // Each branch of the conditional should have the same type.
-    const ifType = this.ifExpression.typecheck(context);
-    const elseType = this.elseExpression.typecheck(context);
+    // Each branch of the conditional should have the same type. Branches get the
+    // contextual type; without one, a numeric literal branch takes its peer's type.
+    let ifType: Type;
+    let elseType: Type;
+    if (!contextual && this.ifExpression.isNumericLiteral) {
+      elseType = this.elseExpression.typecheck(context);
+      ifType = this.ifExpression.typecheck(context, elseType.numeric ? elseType : undefined);
+    }
+    else {
+      ifType = this.ifExpression.typecheck(context, contextual);
+      elseType = this.elseExpression.typecheck(context, contextual || ifType);
+    }
     if (!ifType.isEqualTo(elseType)) {
       this.error(context, `expected ${ifType}, actual ${elseType}`);
     }
