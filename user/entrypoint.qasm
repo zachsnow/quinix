@@ -4,9 +4,14 @@
 ;   SP (r63) = stack pointer (normal position, args data above SP)
 ;   r32 = pointer to args data (or 0 if no args)
 ;   r33 = length of args
+;   r34 = virtual address of the heap (see user/alloc.qll)
 ; r32/r33 are callee-save (r32-r61) and will be preserved across _init.
 @_entrypoint:
   constant r62 0x1          ; ONE = 1
+
+  ; Record the heap base before global init, which may allocate.
+  constant r1 @global::system::heap_base
+  store r1 r34
 
   ; Call global init (r32/r33 are callee-save and will be preserved)
   constant r0 @_after_init
@@ -47,3 +52,6 @@
 
   ; Should not reach here
   halt
+
+; Heap base provided by the kernel (declared `.extern` in user/alloc.qll).
+data @global::system::heap_base 0x0

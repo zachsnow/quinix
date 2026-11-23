@@ -73,36 +73,85 @@ namespace shell {
   function _bold(): void { std::console::print("\x1b[1m"); }
   function _blue(): void { std::console::print("\x1b[34m"); }
 
-  // Build absolute path from relative path and cwd.
-  function _make_absolute(args: byte[], args_len: byte, out: byte[]): byte {
-    // If already absolute, just copy.
-    if (args_len > 0 && args[0] == 47) {  // starts with "/"
-      for (var i: byte = 0; i < args_len && i < cap out; i = i + 1) {
-        out[i] = args[i];
-      }
-      return args_len;
-    }
+  // Maximum length of a (normalized, absolute) path.
+  .constant global MAX_PATH: byte = 64;
 
-    // Copy cwd first.
+  // Resolve `path` (absolute, or relative to cwd) into a normalized absolute
+  // path in `out`: no empty or "." components, ".." removes the previous
+  // component (".." at the root stays at the root), and no trailing "/"
+  // except for the root itself. Returns the length, or -1 if the result
+  // doesn't fit in `out`.
+  function _resolve(path: byte[], path_len: byte, out: byte[]): byte {
     var out_len: byte = 0;
-    for (var j: byte = 0; j < cwd_len && out_len < cap out; j = j + 1) {
-      out[out_len] = cwd[j];
-      out_len = out_len + 1;
+    if (path_len > 0 && path[0] == 47) {  // "/"
+      out[0] = 47;
+      out_len = 1;
+    } else {
+      for (var c: byte = 0; c < cwd_len; c = c + 1) {
+        out[c] = cwd[c];
+      }
+      out_len = cwd_len;
     }
 
-    // Add separator if cwd doesn't end with '/'.
-    if (cwd_len > 0 && cwd[cwd_len - 1] != 47 && out_len < cap out) {
-      out[out_len] = 47;
-      out_len = out_len + 1;
-    }
+    var i: byte = 0;
+    while (i < path_len) {
+      // Find the next component [i, j).
+      var j = i;
+      while (j < path_len && path[j] != 47) {
+        j = j + 1;
+      }
+      var n = j - i;
 
-    // Append relative path.
-    for (var k: byte = 0; k < args_len && out_len < cap out; k = k + 1) {
-      out[out_len] = args[k];
-      out_len = out_len + 1;
+      if (n == 0 || (n == 1 && path[i] == 46)) {
+        // Empty or ".": skip.
+      } else if (n == 2 && path[i] == 46 && path[i + 1] == 46) {
+        // "..": drop the last component.
+        while (out_len > 1 && out[out_len - 1] != 47) {
+          out_len = out_len - 1;
+        }
+        if (out_len > 1) {
+          out_len = out_len - 1;
+        }
+      } else {
+        var sep: byte = 0;
+        if (out_len > 1) {
+          sep = 1;
+        }
+        if (out_len + sep + n > cap out) {
+          return -1;
+        }
+        if (sep) {
+          out[out_len] = 47;
+          out_len = out_len + 1;
+        }
+        for (var k: byte = 0; k < n; k = k + 1) {
+          out[out_len] = path[i + k];
+          out_len = out_len + 1;
+        }
+      }
+      i = j + 1;
     }
-
     return out_len;
+  }
+
+  // Resolve a path argument for `cmd`, printing an error on failure.
+  function _resolve_arg(cmd: string, args: byte[], args_len: byte, out: byte[]): byte {
+    var n = _resolve(args, args_len, out);
+    if (n == -1) {
+      std::console::print(cmd);
+      std::console::print(": path too long\n");
+    }
+    return n;
+  }
+
+  // Ensure the filesystem is mounted, printing an error for `cmd` if not.
+  function _fs_ready(cmd: string): bool {
+    if (kernel::fs::qfs::initialized || kernel::fs::qfs::init()) {
+      return true;
+    }
+    std::console::print(cmd);
+    std::console::print(": filesystem not available\n");
+    return false;
   }
 
   function cmd_help(): void {
@@ -122,18 +171,18 @@ namespace shell {
       return;
     }
 
-    // Check if filesystem is initialized.
-    if (!kernel::fs::qfs::initialized) {
-      if (!kernel::fs::qfs::init()) {
-        std::console::print("cd: filesystem not available\n");
-        return;
-      }
+    if (!_fs_ready("cd")) {
+      return;
     }
 
-    // Resolve the path.
-    len args = args_len;
+    var path: byte[64];
+    var path_len = _resolve_arg("cd", args, args_len, path);
+    if (path_len == -1) {
+      return;
+    }
+
     var result: kernel::fs::qfs::path_result;
-    if (!kernel::fs::qfs::resolve_path(args, &result)) {
+    if (!kernel::fs::qfs::resolve_path(path[0:path_len], &result)) {
       std::console::print("cd: not found: ");
       _print_n(args, args_len);
       std::console::print("\n");
@@ -148,30 +197,10 @@ namespace shell {
       return;
     }
 
-    // Update cwd. Handle absolute vs relative paths.
-    if (args[0] == 47) {  // starts with "/"
-      // Absolute path - copy directly.
-      for (var i: byte = 0; i < args_len && i < cap cwd; i = i + 1) {
-        cwd[i] = args[i];
-      }
-      cwd_len = args_len;
-    } else {
-      // Relative path - append to cwd.
-      // Add "/" separator if cwd doesn't end with one.
-      var new_len = cwd_len;
-      if (cwd_len > 0 && cwd[cwd_len - 1] != 47) {
-        if (new_len < cap cwd) {
-          cwd[new_len] = 47;
-          new_len = new_len + 1;
-        }
-      }
-      // Append the path.
-      for (var j: byte = 0; j < args_len && new_len < cap cwd; j = j + 1) {
-        cwd[new_len] = args[j];
-        new_len = new_len + 1;
-      }
-      cwd_len = new_len;
+    for (var i: byte = 0; i < path_len; i = i + 1) {
+      cwd[i] = path[i];
     }
+    cwd_len = path_len;
   }
 
   // List entries in a directory sector, following FAT chain.
@@ -179,10 +208,9 @@ namespace shell {
     var entry: kernel::fs::qfs::dirent;
     var found: byte = 0;
     var sector = dir_sector;
+    var steps: byte = 0;
 
-    while (sector != kernel::fs::qfs::FAT_END &&
-           sector != kernel::fs::qfs::FAT_FREE &&
-           sector != 0) {
+    while (sector != 0 && steps < kernel::fs::qfs::sb.total_sectors) {
       for (var slot: byte = 0; slot < kernel::fs::qfs::DIRENT_PER_SECTOR; slot = slot + 1) {
         if (!kernel::fs::qfs::_read_dirent_at(sector, slot, &entry)) {
           continue;
@@ -222,7 +250,8 @@ namespace shell {
           found = found + 1;
         }
       }
-      sector = kernel::fs::qfs::fat_read(sector);
+      sector = kernel::fs::qfs::chain_next(sector);
+      steps = steps + 1;
     }
 
     if (found == 0) {
@@ -231,29 +260,19 @@ namespace shell {
   }
 
   function cmd_ls(args: byte[], args_len: byte): void {
-    // Check if filesystem is initialized.
-    if (!kernel::fs::qfs::initialized) {
-      if (!kernel::fs::qfs::init()) {
-        std::console::print("ls: filesystem not available\n");
-        return;
-      }
+    if (!_fs_ready("ls")) {
+      return;
     }
 
     // Use cwd if no path given.
-    var path: byte[];
-    var path_len: byte;
-    if (args_len == 0) {
-      path = cwd;
-      path_len = cwd_len;
-    } else {
-      path = args;
-      path_len = args_len;
+    var path: byte[64];
+    var path_len = _resolve_arg("ls", args, args_len, path);
+    if (path_len == -1) {
+      return;
     }
 
-    // Resolve the path.
-    len path = path_len;
     var result: kernel::fs::qfs::path_result;
-    if (!kernel::fs::qfs::resolve_path(path, &result)) {
+    if (!kernel::fs::qfs::resolve_path(path[0:path_len], &result)) {
       std::console::print("ls: not found: ");
       _print_n(path, path_len);
       std::console::print("\n");
@@ -276,28 +295,21 @@ namespace shell {
       std::console::print("cat: missing filename\n");
       return;
     }
-
-    // Check if filesystem is initialized.
-    if (!kernel::fs::qfs::initialized) {
-      if (!kernel::fs::qfs::init()) {
-        std::console::print("cat: filesystem not available\n");
-        return;
-      }
+    if (!_fs_ready("cat")) {
+      return;
     }
 
-    // Create a dynamic array from args for file_open.
-    var path: byte[] = new byte[64];
-    for (var p: byte = 0; p < args_len && p < 63; p = p + 1) {
-      path[p] = args[p];
+    var path: byte[64];
+    var path_len = _resolve_arg("cat", args, args_len, path);
+    if (path_len == -1) {
+      return;
     }
-    len path = args_len;
 
-    var slot = kernel::fs::qfs::file_open(path, kernel::fs::qfs::MODE_READ);
+    var slot = kernel::fs::qfs::file_open(path[0:path_len], kernel::fs::qfs::MODE_READ);
     if (slot == -1) {
       std::console::print("cat: file not found: ");
       _print_n(args, args_len);
       std::console::print("\n");
-      delete path;
       return;
     }
 
@@ -305,16 +317,11 @@ namespace shell {
     var buf: byte[128];
     var bytes_read = kernel::fs::qfs::file_read(slot, &buf[0], 128);
     while (bytes_read > 0) {
-      for (var q: byte = 0; q < bytes_read; q = q + 1) {
-        var c: byte[1];
-        c[0] = buf[q];
-        std::console::print(c);
-      }
+      std::console::print(buf[0:bytes_read]);
       bytes_read = kernel::fs::qfs::file_read(slot, &buf[0], 128);
     }
 
     kernel::fs::qfs::file_close(slot);
-    delete path;
     std::console::print("\n");
   }
 
@@ -323,50 +330,19 @@ namespace shell {
       std::console::print("touch: missing filename\n");
       return;
     }
-
-    // Check if filesystem is initialized.
-    if (!kernel::fs::qfs::initialized) {
-      if (!kernel::fs::qfs::init()) {
-        std::console::print("touch: filesystem not available\n");
-        return;
-      }
-    }
-
-    // Build absolute path.
-    var abs_path: byte[64];
-    var abs_len = _make_absolute(args, args_len, abs_path);
-
-    // Create dynamic array for resolve_path.
-    var path: byte[] = new byte[64];
-    for (var i: byte = 0; i < abs_len; i = i + 1) {
-      path[i] = abs_path[i];
-    }
-    len path = abs_len;
-
-    // Check if file already exists using path resolution.
-    var result: kernel::fs::qfs::path_result;
-    if (kernel::fs::qfs::resolve_path(path, &result)) {
-      // File already exists - nothing to do.
-      delete path;
+    if (!_fs_ready("touch")) {
       return;
     }
 
-    // Resolve parent directory and create file.
-    var filename: byte[24] = [0; 24];
-    var filename_len: byte = 0;
-    var parent_sector = kernel::fs::qfs::resolve_parent(path, &filename[0], &filename_len);
-    if (parent_sector == 0 || filename_len == 0) {
-      std::console::print("touch: invalid path\n");
-      delete path;
+    var path: byte[64];
+    var path_len = _resolve_arg("touch", args, args_len, path);
+    if (path_len == -1) {
       return;
     }
 
-    // Create empty file.
-    var dr: kernel::fs::qfs::dir_result;
-    if (!kernel::fs::qfs::dir_create_in(parent_sector, filename[0:filename_len], 0, 0, kernel::fs::qfs::DIRENT_USED, &dr)) {
+    if (!kernel::fs::qfs::create(path[0:path_len])) {
       std::console::print("touch: failed to create file\n");
     }
-    delete path;
   }
 
   function cmd_rm(args: byte[], args_len: byte): void {
@@ -374,41 +350,27 @@ namespace shell {
       std::console::print("rm: missing filename\n");
       return;
     }
-
-    // Check if filesystem is initialized.
-    if (!kernel::fs::qfs::initialized) {
-      if (!kernel::fs::qfs::init()) {
-        std::console::print("rm: filesystem not available\n");
-        return;
-      }
-    }
-
-    // Build absolute path.
-    var abs_path: byte[64];
-    var abs_len = _make_absolute(args, args_len, abs_path);
-
-    // Create dynamic array for resolve_path.
-    var path: byte[] = new byte[64];
-    for (var i: byte = 0; i < abs_len; i = i + 1) {
-      path[i] = abs_path[i];
-    }
-    len path = abs_len;
-
-    // Find the file using path resolution.
-    var result: kernel::fs::qfs::path_result;
-    if (!kernel::fs::qfs::resolve_path(path, &result)) {
-      std::console::print("rm: not found: ");
-      _print_n(args, args_len);
-      std::console::print("\n");
-      delete path;
+    if (!_fs_ready("rm")) {
       return;
     }
 
-    // Delete the file at (sector, slot).
-    if (!kernel::fs::qfs::dir_delete_at(result.dir_result.sector, result.dir_result.slot)) {
-      std::console::print("rm: failed to delete\n");
+    var path: byte[64];
+    var path_len = _resolve_arg("rm", args, args_len, path);
+    if (path_len == -1) {
+      return;
     }
-    delete path;
+
+    var result: kernel::fs::qfs::path_result;
+    if (!kernel::fs::qfs::resolve_path(path[0:path_len], &result)) {
+      std::console::print("rm: not found: ");
+      _print_n(args, args_len);
+      std::console::print("\n");
+      return;
+    }
+
+    if (!kernel::fs::qfs::remove(path[0:path_len])) {
+      std::console::print("rm: failed to delete (directory not empty?)\n");
+    }
   }
 
   function cmd_mkdir(args: byte[], args_len: byte): void {
@@ -416,36 +378,27 @@ namespace shell {
       std::console::print("mkdir: missing directory name\n");
       return;
     }
-
-    // Check if filesystem is initialized.
-    if (!kernel::fs::qfs::initialized) {
-      if (!kernel::fs::qfs::init()) {
-        std::console::print("mkdir: filesystem not available\n");
-        return;
-      }
+    if (!_fs_ready("mkdir")) {
+      return;
     }
 
-    // Build absolute path.
-    var abs_path: byte[64];
-    var abs_len = _make_absolute(args, args_len, abs_path);
-
-    // Create dynamic array for mkdir.
-    var path: byte[] = new byte[64];
-    for (var i: byte = 0; i < abs_len; i = i + 1) {
-      path[i] = abs_path[i];
+    var path: byte[64];
+    var path_len = _resolve_arg("mkdir", args, args_len, path);
+    if (path_len == -1) {
+      return;
     }
-    len path = abs_len;
 
-    var sector = kernel::fs::qfs::mkdir(path);
-    if (sector == 0) {
+    if (kernel::fs::qfs::mkdir(path[0:path_len]) == 0) {
       std::console::print("mkdir: failed to create directory\n");
     }
-    delete path;
   }
 
   function cmd_run(args: byte[], args_len: byte): void {
     if (args_len == 0) {
       std::console::print("run: missing program path\n");
+      return;
+    }
+    if (!_fs_ready("run")) {
       return;
     }
 
@@ -458,54 +411,30 @@ namespace shell {
       }
     }
 
-    // Extract just the path portion for _make_absolute.
-    var raw_path: byte[64];
-    for (var k: byte = 0; k < path_end && k < 64; k = k + 1) {
-      raw_path[k] = args[k];
+    var path: byte[64];
+    var path_len = _resolve_arg("run", args, path_end, path);
+    if (path_len == -1) {
+      return;
     }
 
-    // Build absolute path.
-    var abs_path: byte[64];
-    var abs_len = _make_absolute(raw_path, path_end, abs_path);
-
-    // Create dynamic array for load_executable.
-    var path: byte[] = new byte[64];
-    for (var i: byte = 0; i < abs_len; i = i + 1) {
-      path[i] = abs_path[i];
-    }
-    len path = abs_len;
-
-    // Extract program args (everything after the first space).
-    var prog_args: byte[128];
-    var prog_args_len: byte = 0;
-    var prog_args_start = path_end + 1;
-    if (prog_args_start < args_len) {
-      for (var m: byte = prog_args_start; m < args_len && prog_args_len < 128; m = m + 1) {
-        prog_args[prog_args_len] = args[m];
-        prog_args_len = prog_args_len + 1;
-      }
+    // Program args: everything after the first space.
+    var prog_args: byte[] = args[0:0];
+    if (path_end + 1 < args_len) {
+      prog_args = args[path_end + 1:args_len];
     }
 
-    // Debug: print args info
-    std::console::print("run: args_len=");
-    _print_num(prog_args_len);
-    std::console::print(" args='");
-    _print_n(prog_args, prog_args_len);
-    std::console::print("'\n");
-
-    var pid = load_executable(path, 0, prog_args, prog_args_len);
-    delete path;
+    var pid = kernel::process::load_executable(path[0:path_len], 0, prog_args, len prog_args);
     if (pid == 0) {
       std::console::print("run: failed to load program\n");
       return;
     }
-    wait_for_process(pid);
+    kernel::process::wait(pid);
     std::console::print("\n");
   }
 
   function cmd_verbose(args: byte[], args_len: byte): void {
     if (str_eq_n("on", args, args_len)) {
-      kernel::verbose = true;
+      kernel::verbose = false;
       std::console::print("Verbose mode on.\n");
     } else if (str_eq_n("off", args, args_len)) {
       kernel::verbose = false;

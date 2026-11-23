@@ -2,24 +2,24 @@ namespace kernel::memory {
   // Configuration
   .constant global TOTAL_PHYSICAL_MEMORY: byte = 0x400000;  // 4M words (16MB)
   .constant global KERNEL_RESERVED: byte = 0x30000;         // 192K words for kernel
+  // The kernel boot stack starts at the top of physical memory (see
+  // support.qasm) and grows down; keep it out of the user pool.
+  .constant global KERNEL_STACK_RESERVED: byte = 0x10000;   // 64K words
   .constant global CHUNK_SIZE: byte = 0x1000;               // 4K words per chunk
   .constant global MAX_PAGES_PER_PROCESS: byte = 8;
 
   // Kernel heap is managed by std::alloc (shared/alloc.qll).
   // See kernel/alloc.qll which sets std::heap to 0x20000.
 
-  // User memory pool (for process memory)
+  // User memory pool (for process memory and framebuffers), managed in
+  // CHUNK_SIZE chunks. `chunk_map[i]` is 0 if chunk i is free, n > 0 if
+  // chunk i starts an allocation of n chunks, and CHUNK_CONTINUED if it is
+  // part of an allocation that starts at an earlier chunk.
+  .constant global CHUNK_CONTINUED: byte = -1;
   global user_pool_base: byte = 0x0;
-  global user_pool_current: byte = 0x0;
-  global user_pool_size: byte = 0x0;
-
-  // Logging helper: print a hex number.
-  function log_hex(n: byte): void {
-    var buf: byte[12];
-    var s = std::str::utoa(n, buf, 16);
-    std::console::print("0x");
-    std::console::print(s);
-  }
+  global user_pool_chunks: byte = 0x0;
+  global user_pool_used: byte = 0x0;
+  global chunk_map: * byte = null;
 
   type flags = byte;
   namespace flags {
@@ -55,58 +55,69 @@ namespace kernel::memory {
     return <unsafe * page>(base + i * sizeof page);
   }
 
-  // All active tables (currently unused - processes track their own tables).
-  // global tables: std::vector<* table>;
-
-  // Chunks represent physical memory.
-  type chunk = byte;
-  global chunk_size: byte = 0x4000;
-  global max_chunks: byte = 0x400;
-  global physical_chunks: std::vector<chunk> = null;
-
+  // Allocate `size` words of physically contiguous memory from the user
+  // pool, rounded up to whole chunks. Returns the physical address, or 0.
   function allocate_physical_memory(size: byte): byte {
-    // Round up to chunk size
-    var chunks_needed = (size + CHUNK_SIZE - 1) / CHUNK_SIZE;
-    var bytes_needed = chunks_needed * CHUNK_SIZE;
-
-    // Check if we have space
-    if(user_pool_current + bytes_needed > user_pool_size){
-      std::console::print("memory: OOM: requested=");
-      log_hex(size);
-      std::console::print(" aligned=");
-      log_hex(bytes_needed);
-      std::console::print(" used=");
-      log_hex(user_pool_current);
-      std::console::print("/");
-      log_hex(user_pool_size);
-      std::console::print("\n");
+    var n = (size + CHUNK_SIZE - 1) / CHUNK_SIZE;
+    if (n == 0 || n > user_pool_chunks) {
+      log_n("memory: invalid allocation size ", size);
       return 0;
     }
 
-    var address = user_pool_base + user_pool_current;
-    user_pool_current = user_pool_current + bytes_needed;
+    // First fit.
+    var run: byte = 0;
+    for (var i: byte = 0; i < user_pool_chunks; i = i + 1) {
+      if (chunk_map[unsafe i] != 0) {
+        run = 0;
+        continue;
+      }
+      run = run + 1;
+      if (run == n) {
+        var start = i + 1 - n;
+        chunk_map[unsafe start] = n;
+        for (var j: byte = start + 1; j <= i; j = j + 1) {
+          chunk_map[unsafe j] = CHUNK_CONTINUED;
+        }
+        user_pool_used = user_pool_used + n;
+        var address = user_pool_base + start * CHUNK_SIZE;
+        log_n("memory: allocated chunks: ", n);
+        log_n("memory: at ", address);
+        return address;
+      }
+    }
 
-    std::console::print("memory: alloc ");
-    log_hex(bytes_needed);
-    std::console::print(" at ");
-    log_hex(address);
-    std::console::print(" (used ");
-    log_hex(user_pool_current);
-    std::console::print("/");
-    log_hex(user_pool_size);
-    std::console::print(")\n");
-    return address;
+    log_n("memory: out of memory; requested words: ", size);
+    log_n("memory: chunks in use: ", user_pool_used);
+    return 0;
   }
 
+  // Free memory returned by `allocate_physical_memory`. Freeing 0 is a no-op.
   function deallocate_physical_memory(address: byte): void {
-    // No-op for bump allocator
-    // TODO: implement real allocator later
-    return;
+    if (address == 0) {
+      return;
+    }
+    var offset = address - user_pool_base;
+    var start = offset / CHUNK_SIZE;
+    if (address < user_pool_base || offset % CHUNK_SIZE != 0 || start >= user_pool_chunks ||
+        chunk_map[unsafe start] == 0 || chunk_map[unsafe start] == CHUNK_CONTINUED) {
+      log_n("memory: invalid free: ", address);
+      return;
+    }
+    var n = chunk_map[unsafe start];
+    for (var i: byte = 0; i < n; i = i + 1) {
+      chunk_map[unsafe start + i] = 0;
+    }
+    user_pool_used = user_pool_used - n;
+    log_n("memory: freed chunks: ", n);
   }
 
   function allocate_kernel_memory(size: byte): * byte {
     // Use the shared allocator (std::alloc via system::alloc).
+    // Returns null on failure.
     var arr = new byte[size];
+    if (len arr == 0) {
+      return null;
+    }
     return &arr[0];
   }
 
@@ -118,15 +129,6 @@ namespace kernel::memory {
     var stack_base = heap_base + heap_size + 0x1000;
 
     var total_size = executable_size + heap_size + stack_size;
-    std::console::print("memory: create_table exec=");
-    log_hex(executable_size);
-    std::console::print(" heap=");
-    log_hex(heap_size);
-    std::console::print(" stack=");
-    log_hex(stack_size);
-    std::console::print(" total=");
-    log_hex(total_size);
-    std::console::print("\n");
 
     // Find an available physical location.
     var base = allocate_physical_memory(total_size);
@@ -141,6 +143,7 @@ namespace kernel::memory {
     var table_size = 1 + MAX_PAGES_PER_PROCESS * sizeof page;
     var t: * table = allocate_kernel_memory(table_size);
     if (!t) {
+      deallocate_physical_memory(base);
       return null;
     }
 
@@ -189,11 +192,34 @@ namespace kernel::memory {
     return true;
   }
 
+  // Remove the page mapped at virtual address `virt`. Returns whether a page
+  // was removed. Does not free the page's physical memory.
+  function remove_page(t: * table, virt: byte): bool {
+    var count = table_count(t);
+    for (var i: byte = 0; i < count; i = i + 1) {
+      if (table_page(t, i)->virtual_address == virt) {
+        for (var j: byte = i; j + 1 < count; j = j + 1) {
+          *table_page(t, j) = *table_page(t, j + 1);
+        }
+        *t = count - 1;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Free a table created by `create_table` along with the physical memory
+  // backing its executable, heap, and stack pages (one allocation starting
+  // at page 0). Other pages (e.g. the framebuffer) are owned elsewhere.
   function destroy_table(t: * table): void {
-    // Table was allocated from kernel heap, which uses bump allocation.
-    // No actual deallocation needed for now.
-    // TODO: implement kernel heap deallocation if needed.
-    return;
+    if (!t) {
+      return;
+    }
+    if (current_table == t) {
+      use_table(null);
+    }
+    deallocate_physical_memory(table_page(t, 0)->physical_address);
+    delete t;
   }
 
   // The MMU peripheral has a single IO word: the address of the page table.
@@ -217,18 +243,36 @@ namespace kernel::memory {
   }
 
   function translate(t: * table, p: * byte): * byte {
-    // `p` is a virtual address. Translate it against
-    // the given table and return the physical address,
-    // or return `null`.
+    return translate_range(t, p, 1, flags::PRESENT);
+  }
+
+  // Translate the virtual range [p, p + size) against the given table and
+  // return the physical address of `p`, or `null` if the range is not
+  // entirely contained in a single page with all of `required` flags set.
+  // Each page maps a physically contiguous region, so a range within one
+  // page is physically contiguous; ranges spanning pages are rejected.
+  // A size of 0 is treated as 1 (the address itself must be mapped).
+  function translate_range(t: * table, p: * byte, size: byte, required: flags): * byte {
     if (!t) {
       return null;
+    }
+    if (size == 0) {
+      size = 1;
     }
     var addr = <unsafe byte>p;
     var count = table_count(t);
     for (var i: byte = 0; i < count; i = i + 1) {
       var pg = *table_page(t, i);
-      if (addr >= pg.virtual_address && addr < pg.virtual_address + pg.size) {
-        return <unsafe * byte>(pg.physical_address + (addr - pg.virtual_address));
+      if (addr >= pg.virtual_address && addr - pg.virtual_address < pg.size) {
+        var offset = addr - pg.virtual_address;
+        // Unsigned comparison; written to avoid overflow in `addr + size`.
+        if (size > pg.size - offset) {
+          return null;
+        }
+        if ((pg.flags & required) != required) {
+          return null;
+        }
+        return <unsafe * byte>(pg.physical_address + offset);
       }
     }
     return null;
@@ -237,10 +281,15 @@ namespace kernel::memory {
   function init(): void {
     log("memory: initializing...");
 
-    // User pool starts after kernel reserved space
+    // User pool starts after kernel reserved space and ends below the
+    // kernel boot stack.
     user_pool_base = KERNEL_RESERVED;
-    user_pool_current = 0;
-    user_pool_size = TOTAL_PHYSICAL_MEMORY - KERNEL_RESERVED;
+    user_pool_chunks = (TOTAL_PHYSICAL_MEMORY - KERNEL_STACK_RESERVED - KERNEL_RESERVED) / CHUNK_SIZE;
+    user_pool_used = 0;
+    chunk_map = allocate_kernel_memory(user_pool_chunks);
+    if (!chunk_map) {
+      panic("memory: unable to allocate chunk map");
+    }
 
     // Initialize MMU peripheral
     mmu_base_address = kernel::peripherals::mmu;

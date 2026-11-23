@@ -3,7 +3,8 @@ namespace kernel {
     // Configuration
     .constant global DEFAULT_EXECUTABLE_BASE: byte = 0x1000;
     .constant global DEFAULT_EXECUTABLE_SIZE: byte = 0x8000;  // 32KB
-    .constant global DEFAULT_HEAP_SIZE: byte = 0x10000;       // 64KB to match user alloc.qll
+    // The user allocator (user/alloc.qll) manages a heap of std::HEAP_SIZE.
+    .constant global DEFAULT_HEAP_SIZE: byte = std::HEAP_SIZE;
     .constant global DEFAULT_STACK_SIZE: byte = 0x10000;      // 64KB
     .constant global MAX_PROCESSES: byte = 32;
 
@@ -14,7 +15,9 @@ namespace kernel {
       table: * memory::table;
     };
 
-    global processes: std::vector<* process> = null;
+    // Note: not initialized to `null`; the compiler currently reserves only
+    // one word for a slice-typed global initialized to `null`.
+    global processes: std::vector<* process> = std::vector::create<* process>(MAX_PROCESSES);
 
     function _fault_reason_string(reason: fault_reason): byte[] {
       if (reason == fault_reason::INVALID_INSTRUCTION) {
@@ -39,8 +42,19 @@ namespace kernel {
     .export function _error_interrupt(): void {
       var reason = *fault_reason::reason;
       var ip = interrupts::state->ip;
+
+      // A fault while the kernel task is running is a kernel bug.
+      if (!scheduler::current_task || !scheduler::current_task->table) {
+        std::console::print("kernel fault at ");
+        print_hex(ip);
+        std::console::print(": ");
+        std::console::print(_fault_reason_string(reason));
+        std::console::print("\n");
+        panic("kernel: fault in kernel mode");
+      }
+
       std::console::print("process: fault at ");
-      memory::log_hex(ip);
+      print_hex(ip);
       std::console::print(": ");
       std::console::print(_fault_reason_string(reason));
       std::console::print("\n");
@@ -83,13 +97,19 @@ namespace kernel {
       // the QLLC stack pointer, which initialize to the top of the stack.
       log("process: creating task");
       var task = scheduler::create_task();
-      log("process: setting task ip");
+      if (!task) {
+        memory::destroy_table(table);
+        return 0;
+      }
       task->state.ip = executable_base;
-      // Stack pointer uses virtual address (must match create_table's layout)
-      var heap_base = executable_base + executable_size + 0x1000;
-      var stack_base = heap_base + heap_size + 0x1000;
-      log("process: setting task sp");
+
+      // Virtual layout comes from the table: page 1 is the heap, page 2 the stack.
+      var heap_base = memory::table_page(table, 1)->virtual_address;
+      var stack_base = memory::table_page(table, 2)->virtual_address;
       var sp = stack_base + stack_size;
+
+      // r34 = heap base; see user/entrypoint.qasm and user/alloc.qll.
+      task->state.registers[34] = heap_base;
 
       // Copy args to the top of the stack and pass via callee-save registers.
       // Args data is placed at the top of the stack (highest addresses).
@@ -97,6 +117,9 @@ namespace kernel {
       // SP is set below the args data.
       var stack_page = memory::table_page(table, 2);
       var stack_phys = <unsafe * byte>(<byte>stack_page->physical_address);
+      if (args_len > stack_size / 2) {
+        args_len = stack_size / 2;
+      }
       if (args_len > 0) {
         log("process: copying args to stack");
 
@@ -178,6 +201,9 @@ namespace kernel {
 
       log("process: destroying process");
 
+      // Close (and flush) any files left open by this process.
+      fs::qfs::close_all(process->id);
+
       // Release display if this process owns it
       syscall::release_display(process->id);
 
@@ -208,11 +234,95 @@ namespace kernel {
       return processes[i];
     }
 
+    // Check if a process with the given PID exists.
+    function exists(pid: byte): bool {
+      for (var i: byte = 0; i < len processes; i = i + 1) {
+        if (processes[i]->id == pid) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // Wait (with interrupts enabled) for a process to exit. Called from the
+    // kernel task.
+    function wait(pid: byte): void {
+      support::enable_interrupts();
+      while (exists(pid)) {
+        support::wait_for_interrupt();
+      }
+      support::disable_interrupts();
+    }
+
+    // Load an executable from QFS and create a process. The file must be
+    // marked executable. Returns the new PID, or 0 on failure.
+    function load_executable(path: byte[], parent_id: byte, args: byte[], args_len: byte): byte {
+      log("load: opening file");
+      var slot = fs::qfs::file_open(path, fs::qfs::MODE_READ);
+      if (slot == -1) {
+        log("load: file not found");
+        return 0;
+      }
+      if ((fs::qfs::file_flags(slot) & fs::qfs::DIRENT_EXECUTABLE) == 0) {
+        log("load: not executable");
+        fs::qfs::file_close(slot);
+        return 0;
+      }
+
+      // Allocate buffer matching the executable page size. Binaries larger than
+      // this can't fit in the executable page and must be rejected.
+      var max_size = DEFAULT_EXECUTABLE_SIZE;
+      var binary = new byte[max_size];
+      if (len binary == 0) {
+        log("load: out of memory");
+        fs::qfs::file_close(slot);
+        return 0;
+      }
+      var ptr = &binary[0];
+      var total: byte = 0;
+
+      // Read words (not bytes) since binaries are 32-bit word-oriented.
+      log("load: reading file");
+      var n = fs::qfs::file_read_words(slot, ptr, max_size);
+      while (n > 0) {
+        total = total + n;
+        ptr = <unsafe *byte>(<unsafe byte>ptr + n);
+        n = fs::qfs::file_read_words(slot, ptr, max_size - total);
+      }
+
+      // Check if the file had more data than we could read.
+      var overflow = false;
+      if (total == max_size) {
+        var dummy: byte = 0;
+        if (fs::qfs::file_read_words(slot, &dummy, 1) > 0) {
+          overflow = true;
+        }
+      }
+
+      len binary = total;
+      fs::qfs::file_close(slot);
+
+      if (overflow) {
+        log("load: binary too large for executable page");
+        delete binary;
+        return 0;
+      }
+
+      if (total == 0) {
+        log("load: no data read");
+        delete binary;
+        return 0;
+      }
+
+      log("load: creating process");
+      var pid = create_process(binary, parent_id, args, args_len);
+      delete binary;
+      return pid;
+    }
+
     function init(): void {
       log("process: initializing...");
 
-      // Create an empty process table.
-      processes = std::vector::create<* process>(MAX_PROCESSES);
 
       // Register error handler.
       // Use trampoline which switches to kernel stack before calling handler.

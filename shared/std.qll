@@ -90,7 +90,11 @@ namespace std {
   type vector<T> = T[];
   namespace vector {
     function _increase_capacity<T>(vec: * vector<T>): void {
-      var v: T[] = new T[2 * cap *vec];
+      var n = 2 * cap *vec;
+      if (n == 0) {
+        n = 4;
+      }
+      var v: T[] = new T[n];
       len v = len *vec;
       for (var i = 0; i < len v; i = i + 1) {
         v[i] = (*vec)[i];
@@ -168,7 +172,7 @@ namespace std {
   namespace str {
     function from_string(s: string): string {
       var new_s: byte[] = new byte[len s];
-      std::copy(new_s, s);
+      len new_s = std::copy(new_s, s);
       return <string>new_s;
     }
 
@@ -181,34 +185,31 @@ namespace std {
       }
     }
 
+    // Format `number` (unsigned) in `base` (2-36) into `buffer`. Returns
+    // `buffer` sliced to the digits, or an empty slice if they don't fit or
+    // the base is invalid.
     function ntoa(number: byte, buffer: string, base: byte): string {
       len buffer = cap buffer;
-
-      if (cap buffer < 1) {
+      if (base < 2 || base > 36) {
         len buffer = 0;
         return buffer;
       }
 
       var i = 0;
-      while (number != 0) {
+      while (true) {
+        if (i >= len buffer) {
+          len buffer = 0;
+          return buffer;
+        }
         var remainder = number % base;
         buffer[i] = remainder > 9 ?
           remainder - 10 + 97 :
           remainder + 48;
         i = i + 1;
-
-        if (i >= len buffer) {
-          len buffer = 0;
-          return buffer;
-        }
-
         number = number / base;
-      }
-
-      // Handle 0.
-      if (i == 0) {
-        buffer[i] = 48;
-        i = i + 1;
+        if (number == 0) {
+          break;
+        }
       }
 
       len buffer = i;
@@ -216,54 +217,26 @@ namespace std {
       return buffer;
     }
 
+    // Format `number` (signed) in `base` into `buffer`; see `ntoa`.
     function itoa(number: int, buffer: string, base: byte): string {
-      len buffer = cap buffer;
+      if (number >= 0) {
+        return ntoa(<unsafe byte>number, buffer, base);
+      }
 
-      if (cap buffer < 1) {
+      // Negate as unsigned so that the most negative int works.
+      var magnitude: byte = 0 - <unsafe byte>number;
+      len buffer = cap buffer;
+      if (len buffer < 2) {
         len buffer = 0;
         return buffer;
       }
-
-      var negative = false;
-      if (number < 0) {
-        negative = true;
-        number = 0 - number;
+      var digits = ntoa(magnitude, buffer[1:len buffer], base);
+      if (len digits == 0) {
+        len buffer = 0;
+        return buffer;
       }
-
-      var i = 0;
-      while (number != 0) {
-        var digit: byte = <unsafe byte>(number % <unsafe int>base);
-        buffer[i] = digit > 9 ?
-          digit - 10 + 97 :
-          digit + 48;
-        i = i + 1;
-
-        if (i >= len buffer) {
-          len buffer = 0;
-          return buffer;
-        }
-
-        number = number / <unsafe int>base;
-      }
-
-      // Handle 0.
-      if (i == 0) {
-        buffer[i] = 48;
-        i = i + 1;
-      }
-
-      // Sign.
-      if (negative) {
-        if (i >= len buffer) {
-          len buffer = 0;
-          return buffer;
-        }
-        buffer[i] = 45;
-        i = i + 1;
-      }
-
-      len buffer = i;
-      reverse(buffer);
+      buffer[0] = 45;  // "-"
+      len buffer = len digits + 1;
       return buffer;
     }
 
@@ -427,12 +400,16 @@ namespace std {
     }
   }
 
-  function copy<T>(destination: T[], source: T[]): void {
+  // Copy up to `cap destination` elements of `source` into `destination`.
+  // Returns the number of elements copied; slices are passed by value, so
+  // the caller must update `len` of its destination if needed.
+  function copy<T>(destination: T[], source: T[]): byte {
     var length = math::min(cap destination, len source);
+    len destination = cap destination;
     for (var i = 0; i < length; i = i + 1) {
       destination[i] = source[i];
     }
-    len destination = length;
+    return length;
   }
 
   function unsafe_copy<T>(destination: * T, source: * T, length: byte): void {

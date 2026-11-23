@@ -2,15 +2,15 @@
   "benchmarks": {
     "compute": {
       "cycles": 3633047,
-      "bestMs": 26
+      "bestMs": 16.2
     },
     "memory": {
       "cycles": 4346154,
-      "bestMs": 28.7
+      "bestMs": 19.2
     },
     "kernel-boot": {
-      "cycles": 320058,
-      "bestMs": 11.7
+      "cycles": 320089,
+      "bestMs": 7.5
     }
   }
 }

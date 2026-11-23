@@ -13,7 +13,7 @@ function main(): byte {
   }
   len filename = n;
 
-  var handle = lib::open(filename);
+  var handle = lib::open(filename, lib::mode::READ);
   if (<byte>handle == -1) {
     lib::print("Error: file not found\n");
     return 1;
