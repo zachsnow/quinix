@@ -220,6 +220,20 @@ describe("Relative jumps", () => {
   });
 });
 
+describe("AssemblyProgram.toString(true)", () => {
+  test("is idempotent and accounts for data relocation", () => {
+    const program = AssemblyProgram.parse("data @x 0x1 0x2\nconstant r0 @x\nhalt");
+    const first = program.toString(true);
+    expect(program.toString(true)).toBe(first);
+    const lines = first.split("\n");
+    // Code starts at the program address; data comes after code + 2 sentinels.
+    expect(lines[1]).toMatch(/constant r0 @x\s+; 0x1000$/);
+    expect(lines[2]).toMatch(/halt\s+; 0x1002$/);
+    expect(lines[0]).toMatch(/data @x 0x01 0x02\s+; 0x1005$/);
+    expect(program.toString()).not.toContain(";");
+  });
+});
+
 describe("TextData.escape", () => {
   test("escapes every occurrence", () => {
     expect(TextData.escape("a\nb\nc\\d\\e'f'g\th\ti")).toBe("a\\nb\\nc\\\\d\\\\e\\'f\\'g\\th\\ti");
