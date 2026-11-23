@@ -48,7 +48,17 @@ abstract class Expression extends Syntax {
    * @param typeTable the type table to use
    * @param symbolTable the symbol table to use
    */
-  public abstract typecheck(context: TypeChecker, contextualType?: Type): Type;
+  public typecheck(context: TypeChecker, contextualType?: Type): Type {
+    const type = this.check(context, contextualType);
+    this.concreteType = type.resolve();
+    return type;
+  }
+
+  /**
+   * Implements type checking for a specific kind of expression; called by
+   * `typecheck`, which records the resolved `concreteType`.
+   */
+  protected abstract check(context: TypeChecker, contextualType?: Type): Type;
 
   /**
    * Emits instructions that store the "rvalue" of the expression in a register, and returns
@@ -138,7 +148,7 @@ class IdentifierExpression extends Expression {
     ).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     const lookup = context.symbolTable.lookup(this.identifier);
     const declaration = context.namespace.lookupValue(context, this.identifier);
 
@@ -270,7 +280,7 @@ class IntLiteralExpression extends Expression {
     ).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextualType?: Type): Type {
+  protected check(context: TypeChecker, contextualType?: Type): Type {
     // If we contextually know we want a specific numeric type, let's use that.
     if (contextualType && contextualType.numeric) {
       this.floatContext = contextualType.isFloat;
@@ -329,7 +339,7 @@ class FloatLiteralExpression extends Expression {
     ).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextualType?: Type): Type {
+  protected check(context: TypeChecker, contextualType?: Type): Type {
     return Type.Float;
   }
 
@@ -362,7 +372,7 @@ class BoolLiteralExpression extends Expression {
     return new BoolLiteralExpression(this.value).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextualType?: Type): Type {
+  protected check(context: TypeChecker, contextualType?: Type): Type {
     // If we contextually know we want a specific numeric type, let's use that.
     if (contextualType && contextualType.numeric) {
       return contextualType;
@@ -531,7 +541,7 @@ class CharLiteralExpression extends Expression {
     return new CharLiteralExpression(this.char).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     return Type.Byte;
   }
 
@@ -560,7 +570,7 @@ class StringLiteralExpression extends Expression {
     return new StringLiteralExpression(this.text).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     // Return a sized string.
     return new ArrayType(Type.Byte, this.codePoints.length);
   }
@@ -606,7 +616,7 @@ class ArrayLiteralExpression extends Expression {
     ).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextualType?: Type): Type {
+  protected check(context: TypeChecker, contextualType?: Type): Type {
     // Three cases: we have a contextual type, we have at least 1 expression, or we have neither.
     let elementType: Type | undefined;
     if (contextualType) {
@@ -702,7 +712,7 @@ class ArrayRepeatExpression extends Expression {
     ).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextualType?: Type): Type {
+  protected check(context: TypeChecker, contextualType?: Type): Type {
     // Get expected element type from contextual type if available.
     let elementType: Type | undefined;
     if (contextualType) {
@@ -787,7 +797,7 @@ class StructLiteralExpression extends Expression {
     ).at(this.location).tag(this.tags)
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     this.type.kindcheck(context, new KindChecker());
 
     const structType = this.type.resolve();
@@ -847,7 +857,7 @@ class VoidExpression extends Expression {
     return new VoidExpression().at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     if (contextual && contextual.isConvertibleTo(Type.Void)) {
       return contextual;
     }
@@ -876,7 +886,7 @@ class NullExpression extends Expression {
     return new NullExpression().at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     if (!contextual) {
       this.error(context, `expected contextual pointer type for null`);
       return Type.Error;
@@ -931,7 +941,7 @@ class SizeofExpression extends Expression {
     ).at(this.location);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     this.type.kindcheck(context, new KindChecker());
     return Type.Byte;
   }
@@ -1012,7 +1022,7 @@ class NewExpression extends Expression {
     ).at(this.location);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     this.type.kindcheck(context, new KindChecker());
 
     const cType = this.type.resolve();
@@ -1155,7 +1165,7 @@ class NewArrayExpression extends Expression {
     ).at(this.location);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     this.type.kindcheck(context, new KindChecker());
 
     // This type must be a slice (T[]).
@@ -1409,7 +1419,7 @@ class CastExpression extends Expression {
     ).at(this.location);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     this.type.kindcheck(context, new KindChecker());
 
     // Don't use contextual typing for float/byte casts to avoid int literals becoming float literals.
@@ -1549,7 +1559,7 @@ class BinaryExpression extends Expression {
     ).at(this.location);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     let tLeft: Type;
     let tRight: Type;
 
@@ -1896,7 +1906,7 @@ class UnaryExpression extends Expression {
     return (this.operator === '-' || this.operator === '+') && this.expression.isNumericLiteral;
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     const passContextual = this.operator === '+' || this.operator === '-';
     const type = this.expression.typecheck(context, passContextual ? contextual : undefined);
 
@@ -2155,7 +2165,7 @@ class CallExpression extends Expression {
     ).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     const type = this.expression.typecheck(context);
 
     const cType = type.resolve();
@@ -2348,7 +2358,7 @@ class DotExpression extends SuffixExpression {
     ).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     const type = this.expression.typecheck(context);
     const cType = type.resolve();
 
@@ -2415,7 +2425,7 @@ class ArrowExpression extends SuffixExpression {
     ).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     const type = this.expression.typecheck(context);
     const cType = type.resolve();
 
@@ -2495,7 +2505,7 @@ class IndexExpression extends SuffixExpression {
     ).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     const type = this.expression.typecheck(context);
     const cType = type.resolve();
     const indexType = this.index.typecheck(context);
@@ -2630,7 +2640,7 @@ class SliceExpression extends SuffixExpression {
     ).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     const type = this.expression.typecheck(context);
     const cType = type.resolve();
 
@@ -2867,7 +2877,7 @@ class ConditionalExpression extends Expression {
     ).at(this.location).tag(this.tags);
   }
 
-  public typecheck(context: TypeChecker, contextual?: Type): Type {
+  protected check(context: TypeChecker, contextual?: Type): Type {
     // A conditional's `condition` should be a type that is valid in a boolean context.
     const conditionType = this.condition.typecheck(context);
     if (!conditionType.booleanTest()) {
@@ -2962,25 +2972,6 @@ class ConditionalExpression extends Expression {
     }, left);
   }
 }
-
-[IdentifierExpression,
-  IntLiteralExpression, FloatLiteralExpression, CharLiteralExpression, StringLiteralExpression, BoolLiteralExpression,
-  BinaryExpression, UnaryExpression,
-  CallExpression,
-  DotExpression, ArrowExpression, IndexExpression, SliceExpression, SuffixExpression,
-  ConditionalExpression,
-  CastExpression, NewExpression, NewArrayExpression,
-  NullExpression, VoidExpression,
-  ArrayLiteralExpression, ArrayRepeatExpression, StructLiteralExpression,
-  SizeofExpression,
-].forEach((expressionClass) => {
-  const typecheck = expressionClass.prototype.typecheck;
-  expressionClass.prototype.typecheck = function (this: Expression, context: TypeChecker, contextual?: Type): Type {
-    const type = typecheck.call(this, context, contextual);
-    this.concreteType = type.resolve();
-    return type;
-  };
-});
 
 export {
   ArrayLiteralExpression, ArrayRepeatExpression, ArrowExpression, BinaryExpression, BoolLiteralExpression, CallExpression, CastExpression, CharLiteralExpression, ConditionalExpression, DotExpression, Expression,
