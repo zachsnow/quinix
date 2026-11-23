@@ -309,6 +309,94 @@ describe("Integration: interrupt lifecycle", () => {
     const result = await vm.run(assembled.binary!);
     expect(result).toBe(42);
   });
+
+  test("WAIT/resume: execution continues after WAIT once the handler returns", async () => {
+    const assembled = assembleQASM(`
+      ; --- Handler at 0x500: constant r5 0 / int r5 (return) ---
+      constant r10 0x500
+      constant r11 0x05050000    ; constant r5
+      store r10 r11
+      constant r10 0x501
+      constant r11 0
+      store r10 r11
+      constant r10 0x502
+      constant r11 0x01000500    ; int r5
+      store r10 r11
+
+      ; Map interrupt 2 to 0x500
+      constant r1 0x01
+      load r3 r1
+      constant r4 0x2
+      add r3 r3 r4
+      constant r2 0x500
+      store r3 r2
+
+      constant r1 0x44
+      constant r2 0x2
+      store r1 r2
+
+      wait
+      constant r0 7
+      halt
+    `);
+    expect(assembled.success).toBe(true);
+
+    const vm = new VM({ cycles: 50_000_000 });
+    setTimeout(() => {
+      vm.interrupt(2);
+    }, 20);
+
+    const result = await vm.run(assembled.binary!);
+    expect(result).toBe(7);
+    expect(vm.stats.interruptsHandled).toBe(1);
+  });
+
+  test("stats: interrupt counters reset between runs", async () => {
+    const assembled = assembleQASM(`
+      ; Handler at 0x500: constant r5 0 / int r5 (return)
+      constant r10 0x500
+      constant r11 0x05050000
+      store r10 r11
+      constant r10 0x501
+      constant r11 0
+      store r10 r11
+      constant r10 0x502
+      constant r11 0x01000500
+      store r10 r11
+
+      constant r1 0x01
+      load r3 r1
+      constant r4 0x2
+      add r3 r3 r4
+      constant r2 0x500
+      store r3 r2
+      constant r1 0x44
+      constant r2 0x2
+      store r1 r2
+
+      constant r1 2
+      int r1
+      halt
+    `);
+    expect(assembled.success).toBe(true);
+
+    const vm = new VM({ cycles: 1000 });
+    await vm.run(assembled.binary!);
+    await vm.run(assembled.binary!);
+    expect(vm.stats.interruptsHandled).toBe(1);
+  });
+
+  test("WAIT: cycle limit is enforced while waiting", async () => {
+    const assembled = assembleQASM(`
+      wait
+      halt
+    `);
+    expect(assembled.success).toBe(true);
+
+    const vm = new VM({ cycles: 1000 });
+    await expect(vm.run(assembled.binary!)).rejects.toThrow(/exceeded max cycles/);
+    expect(vm.stats.cycles).toBeLessThan(1000 + 10000 + 1);
+  });
 });
 
 describe("Integration: MMU fault", () => {

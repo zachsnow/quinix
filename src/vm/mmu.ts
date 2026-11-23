@@ -137,6 +137,9 @@ type AddressCache = { [virtualAddress: number]: Address };
  * of the final physical address are filled in from the bottom 12 bits of the
  * virtual address.
  */
+// Top 20 bits of a level-2 (or cached) entry: the physical page address.
+const PAGE_MASK = 0xFFFFF000;
+
 class TwoLevelPageTablePeripheral extends Peripheral implements MMU {
   public name = "two-level-page-table";
   public identifier = 0x80000001;
@@ -190,7 +193,7 @@ class TwoLevelPageTablePeripheral extends Peripheral implements MMU {
     let physicalAddress, entryFlags;
     let cachedAddress = this.mru[indexes];
     if (cachedAddress !== undefined) {
-      physicalAddress = cachedAddress & 0b11111111111111111111000000000000;
+      physicalAddress = (cachedAddress & PAGE_MASK) >>> 0;
       entryFlags = cachedAddress & 0b1111;
 
       // Check flags.
@@ -202,8 +205,9 @@ class TwoLevelPageTablePeripheral extends Peripheral implements MMU {
 
     // Level 1 entry.
     let tableEntry = this.memory[this.baseAddress + table1Index];
-    let tableAddress = (tableEntry >> 4) & 0b1111111111111111111111111111; // First 28 bits.
-    entryFlags = tableEntry & 0b1111; // Last 4 bits.
+    let tableAddress = (tableEntry >>> 4) & 0x0FFFFFFF; // First 28 bits.
+    const level1Flags = tableEntry & 0b1111; // Last 4 bits.
+    entryFlags = level1Flags;
 
     // Check flags.
     if (!(entryFlags & AccessFlags.Present) || !(entryFlags & flag)) {
@@ -212,7 +216,7 @@ class TwoLevelPageTablePeripheral extends Peripheral implements MMU {
 
     // Level 2 entry.
     tableEntry = this.memory[tableAddress + table2Index];
-    physicalAddress = tableEntry & 0b111111111111111111110000000000; // Top 20 bits.
+    physicalAddress = (tableEntry & PAGE_MASK) >>> 0; // Top 20 bits.
     entryFlags = tableEntry & 0b1111; // Last 4 bits.
 
     // Check flags.
@@ -220,8 +224,8 @@ class TwoLevelPageTablePeripheral extends Peripheral implements MMU {
       return;
     }
 
-    // Cache address + flags.
-    this.mru[indexes] = physicalAddress | entryFlags;
+    // Cache address + effective flags (both levels must permit an access).
+    this.mru[indexes] = (physicalAddress | (entryFlags & level1Flags)) >>> 0;
 
     // Return
     return physicalAddress + physicalOffset;
@@ -265,8 +269,9 @@ class ListPageTablePeripheral extends Peripheral implements MMU {
   }
 
   public enable() {
+    // The page table is read when its base address is written (`notify`);
+    // re-enabling (e.g. on interrupt return) does not re-read it.
     this.enabled = true;
-    this.pages = this.rebuild();
     this.lastPage = null;
   }
 
@@ -290,7 +295,10 @@ class ListPageTablePeripheral extends Peripheral implements MMU {
         size: this.memory[this.baseAddress + 1 + i * 4 + 2],
         flags: this.memory[this.baseAddress + 1 + i * 4 + 3],
       };
-      pages.push(page);
+      // Pages without the Present flag are not mapped.
+      if (page.flags & AccessFlags.Present) {
+        pages.push(page);
+      }
     }
     pages.sort((a, b) => {
       return a.virtualAddress - b.virtualAddress;
@@ -354,6 +362,7 @@ class ListPageTablePeripheral extends Peripheral implements MMU {
 
     this.baseAddress = this.mapping.view[address];
     this.pages = this.rebuild();
+    this.lastPage = null;
   }
 }
 

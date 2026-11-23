@@ -1,6 +1,6 @@
 import { logger } from "@/lib/logger";
 import { Address, Immediate, Memory } from "@/lib/types";
-import { release, ResolvablePromise } from "@/lib/util";
+import { release } from "@/lib/util";
 import { Compiler } from "@/lowlevel/compiler";
 import { Instruction, Operation, Program, Register } from "./instructions";
 import type { MMU } from "./mmu";
@@ -27,7 +27,26 @@ function floatToInt(f: number): number {
   return floatIntView[0];
 }
 
-type Registers = number[];
+/**
+ * FTOI semantics: truncate toward zero; negative results are two's
+ * complement (so in-range values work for both signed and unsigned use).
+ * Out-of-range values saturate: >= 2^32 - 1 (and +Infinity) gives
+ * 0xFFFFFFFF, <= -2^31 (and -Infinity) gives 0x80000000. NaN gives 0.
+ */
+function floatToTruncatedInt(f: number): number {
+  if (f !== f) {
+    return 0;
+  }
+  if (f >= 0xFFFFFFFF) {
+    return 0xFFFFFFFF;
+  }
+  if (f <= -0x80000000) {
+    return 0x80000000;
+  }
+  return Math.trunc(f) >>> 0;
+}
+
+type Registers = Uint32Array;
 
 /**
  * Records statistics about a running VM.
@@ -37,7 +56,6 @@ class Stats {
   public steps = 0;
   public interruptsHandled = 0;
   public interruptsIgnored = 0;
-  public waited = false;
 
   public start?: Date;
   public stop?: Date;
@@ -45,6 +63,8 @@ class Stats {
   public reset() {
     this.cycles = 0;
     this.steps = 0;
+    this.interruptsHandled = 0;
+    this.interruptsIgnored = 0;
     this.start = undefined;
     this.stop = undefined;
   }
@@ -60,7 +80,6 @@ class Stats {
       ["steps", this.steps],
       ["interrupts handled", this.interruptsHandled],
       ["interrupts ignored", this.interruptsIgnored],
-      ["waited?", this.waited],
     ]
       .map(([stat, v]) => {
         return `${stat}: ${v}`;
@@ -77,9 +96,7 @@ class State {
   public faulting: boolean = false;
 
   constructor() {
-    this.registers = new Array<number>(Register.REGISTER_COUNT).fill(
-      0x00000000
-    );
+    this.registers = new Uint32Array(Register.REGISTER_COUNT);
   }
 
   public reset() {
@@ -93,7 +110,7 @@ class State {
     const display = (r: Register, value: number) => {
       return `${Register.toString(r)}: ${Immediate.toString(value, 2)}`;
     };
-    const genericRegisters = this.registers
+    const genericRegisters = Array.from(this.registers)
       .map((value, r) => {
         if (r < count || Compiler.ReservedRegisters.indexOf(r) !== -1) {
           return display(r, value);
@@ -139,7 +156,6 @@ type VMOptions = {
   peripheralFrequency?: number;
   peripherals?: Peripheral[];
   debug?: boolean;
-  mmu?: MMU;
   enableMmu?: boolean;  // Enable MMU with identity mapping
   mmuPages?: number;    // Number of pages to split memory into (default: 1)
   breakpoints?: Breakpoint[];
@@ -170,11 +186,6 @@ type VMStepResult = "halt" | "wait" | "continue" | "break";
 
 class VM {
   public readonly stats: Stats = new Stats();
-
-  /**
-   *
-   */
-  private resumeInterrupt?: ResolvablePromise<void>;
 
   // Interrupt table layout @ 0x0000:
   //  byte: enabled
@@ -294,6 +305,13 @@ class VM {
 
     if (this.state.faulting) {
       throw new Error(`fault: double fault: ${message}`);
+    }
+
+    // Without a mapped fault handler the machine cannot continue.
+    const handlerCount = this.memory[this.INTERRUPT_TABLE_COUNT_ADDR];
+    const handler = this.memory[this.INTERRUPT_TABLE_ENTRIES_ADDR + Interrupt.FAULT];
+    if (Interrupt.FAULT > handlerCount || handler === 0x0) {
+      throw new Error(`fault: unhandled fault: ${message}`);
     }
 
     this.state.faulting = true;
@@ -484,6 +502,13 @@ class VM {
     this.state.registers[Register.IP] = VM.PROGRAM_ADDR;
   }
 
+  /**
+   * The size of physical memory, in words.
+   */
+  public get physicalMemorySize(): number {
+    return this.memorySize;
+  }
+
   public dump(address: Address, length: number) {
     return this.memory.createView(address, length);
   }
@@ -500,6 +525,19 @@ class VM {
     if (peripheralMapping) {
       peripheralMapping.peripheral.notify(address - peripheralMapping.base);
     }
+  }
+
+  /**
+   * Translate a virtual address through the current MMU state without
+   * faulting. Returns `undefined` if the address is not mapped with (a
+   * superset of) `flags`; returns the address unchanged when the MMU is
+   * disabled (e.g. inside an interrupt handler). For debuggers and tools.
+   */
+  public translate(
+    address: Address,
+    flags: AccessFlags = AccessFlags.Present
+  ): Address | undefined {
+    return this.mmu.translate(address, flags);
   }
 
   /**
@@ -574,12 +612,14 @@ class VM {
     const pageCount = this.mmuPageCount;
     const pageSize = Math.floor(this.memorySize / pageCount);
 
-    // Use a reserved area for the page table (0x0080 - 0x01FF)
-    const pageTableSize = 1 + pageCount * 4;
-    if (pageTableSize > 0x180) {
-      throw new Error(`Too many MMU pages: ${pageCount} (max ~95)`);
-    }
+    // Use the reserved area between the interrupt table and the interrupt
+    // handler code (0x0080 - 0x00FF) for the page table.
     const pageTableBase = 0x0080;
+    const pageTableSize = 1 + pageCount * 4;
+    const maxPages = Math.floor((this.INTERRUPT_HANDLERS_ADDR - pageTableBase - 1) / 4);
+    if (pageTableBase + pageTableSize > this.INTERRUPT_HANDLERS_ADDR) {
+      throw new Error(`Too many MMU pages: ${pageCount} (max ${maxPages})`);
+    }
 
     // Set up page entries mapping memory as identity
     this.memory[pageTableBase] = pageCount;
@@ -655,40 +695,37 @@ class VM {
     }
 
     // External interrupts don't advance IP - the IP is already at the
-    // instruction that should execute after the interrupt returns.
+    // instruction that should execute after the interrupt returns. (When
+    // waiting, `wait` has already advanced IP past itself.)
     if (this.prepareInterrupt(interrupt, false)) {
-      // Currently in "wait" mode; this will allow `execute`
-      // to resume from the wait.
-      if (this.resumeInterrupt) {
-        this.resumeInterrupt.resolve();
-        this.resumeInterrupt = undefined;
+      // If we were waiting, the dispatched interrupt wakes the machine.
+      if (this.state.waiting) {
+        this.state.waiting = false;
         log.debug(
           `resuming due to interrupt ${Immediate.toString(interrupt, 1)}...`
         );
-      } else {
-        log.debug(`not waiting`);
       }
-
-      // In any event, since we've already prepared
-      // the interrupt, execution will resume once we return.
       return true;
     }
     return false;
   }
 
   /**
-   * Returns a promise that will be resolved when we prepare the
-   * next interrupt.
+   * Whether any register operand used by `operation` names a register that
+   * does not exist (> ip). Unused operand fields are ignored.
    */
-  private async nextInterrupt(): Promise<void> {
-    if (this.resumeInterrupt) {
-      this.critical(`waiting before previous wait has completed`);
-    }
-
-    this.state.waiting = true;
-
-    this.resumeInterrupt = new ResolvablePromise<void>();
-    return this.resumeInterrupt.promise;
+  private static usesInvalidRegister(
+    operation: Operation,
+    dr: number,
+    sr0: number,
+    sr1: number
+  ): boolean {
+    const spec = Operation.specifications[operation];
+    return (
+      (spec.d && dr > Register.IP) ||
+      (spec.s0 && sr0 > Register.IP) ||
+      (spec.s1 && sr1 > Register.IP)
+    );
   }
 
   private tickPeripherals(): void {
@@ -703,6 +740,24 @@ class VM {
    */
   private async execute(): Promise<VMResult> {
     while (true) {
+      if (this.state.waiting) {
+        // Advance virtual time and tick peripherals. Cycle-based
+        // interrupts (timer) fire via tick(); async interrupts
+        // (keyboard) fire during the release() yield. Either clears
+        // `waiting` when the interrupt is dispatched.
+        this.stats.cycles += this.peripheralFrequency;
+        if (this.maxCycles !== undefined && this.stats.cycles >= this.maxCycles) {
+          this.critical(`exceeded max cycles ${this.maxCycles}`);
+        }
+        this.tickPeripherals();
+        await release();
+        if (this.state.killed) {
+          log.debug(`killed`);
+          return -1;
+        }
+        continue;
+      }
+
       // Pause each step at the peripheral frequency to allow them to run.
       let result = this.step(this.peripheralFrequency);
       this.stats.steps++;
@@ -729,12 +784,12 @@ class VM {
           break;
 
         case "wait":
-          // Advance virtual time and tick peripherals. Cycle-based
-          // interrupts (timer) fire via tick(); async interrupts
-          // (keyboard) fire during the release() yield.
-          this.stats.cycles += this.peripheralFrequency;
-          this.tickPeripherals();
-          await release();
+          // `wait` halts until the next interrupt is dispatched, then
+          // continues at the following instruction. Advance IP past the
+          // `wait` so that the interrupt saves (and returns to) the next
+          // instruction; the top of the loop idles while `waiting` is set.
+          this.state.registers[Register.IP]++;
+          this.state.waiting = true;
           break;
 
         case "halt":
@@ -750,14 +805,14 @@ class VM {
 
   private interruptStore(): void {
     const base = this.INTERRUPT_TABLE_REGISTERS_ADDR;
-    for (let i = 0; i < this.state.registers.length; i++) {
+    for (let i = 0; i < Register.REGISTER_COUNT; i++) {
       this.memory[base + i] = this.state.registers[i];
     }
   }
 
   private interruptRestore(): void {
     const base = this.INTERRUPT_TABLE_REGISTERS_ADDR;
-    for (let i = 0; i < this.state.registers.length; i++) {
+    for (let i = 0; i < Register.REGISTER_COUNT; i++) {
       this.state.registers[i] = this.memory[base + i];
       this.memory[base + i] = 0;
     }
@@ -916,17 +971,22 @@ class VM {
     const memorySize = this.memorySize;
     const verbose = log.isVerbose;
 
-    const maxCycles = this.maxCycles;
+    // Instructions retired this step; added to `stats.cycles` on exit.
     let stepCycles = 0;
+    const remainingCycles = this.maxCycles !== undefined
+      ? this.maxCycles - this.stats.cycles
+      : Infinity;
+    const stepLimit = Math.min(cycles ?? Infinity, remainingCycles);
 
     // Cache whether we have breakpoints/watchpoints to avoid checks when empty
     const hasBreakpoints = Object.keys(this.breakpointAddresses).length > 0;
     const hasWatchpoints = this.watchpoints.length > 0;
 
-    while (true) {
+    // All exits from the loop `break execution` so that cycles are synced.
+    let result: VMStepResult = "continue";
+    execution: while (true) {
       // Fetch the instruction.
       let virtualIp = registers[Register.IP];
-
 
       // Check breakpoints only if any are set
       if (
@@ -934,7 +994,7 @@ class VM {
         this.breakpointAddresses[virtualIp]?.type === "execute" &&
         !this.debugger
       ) {
-        return "break";
+        result = "break"; break execution;
       }
 
       // Translate the virtual address to a physical address.
@@ -946,7 +1006,7 @@ class VM {
             virtualIp
           )} not executable fetching instruction`
         );
-        return "continue";
+        break execution;
       }
 
       // The physical address must fit within the constraints of "physical" memory.
@@ -957,7 +1017,7 @@ class VM {
             physicalIp
           )} out of bounds fetching instruction`
         );
-        return "continue";
+        break execution;
       }
 
       // Fetch and decode instruction inline (avoid object allocation)
@@ -970,13 +1030,28 @@ class VM {
           FaultReason.INVALID_INSTRUCTION,
           `${Address.toString(virtualIp)}: invalid instruction: ${Immediate.toString(encoded)}`
         );
-        return "continue";
+        break execution;
       }
 
       // Inline decode - extract register fields directly
       const dr = (encoded >>> 16) & 0xff;
       const sr0 = (encoded >>> 8) & 0xff;
       const sr1 = encoded & 0xff;
+
+      // Register fields are 8 bits but only r0-r63 and ip (64) exist. Adding
+      // 63 maps valid indices 0-64 to 63-127 and invalid indices 65-255 to
+      // 128-318, so a single mask test of bits 7-8 checks all three fields.
+      // Only operand fields the operation actually uses are validated.
+      if (
+        ((dr + 63) | (sr0 + 63) | (sr1 + 63)) & 0x180 &&
+        VM.usesInvalidRegister(operation, dr, sr0, sr1)
+      ) {
+        this.fault(
+          FaultReason.INVALID_INSTRUCTION,
+          `${Address.toString(virtualIp)}: invalid register in instruction: ${Immediate.toString(encoded)}`
+        );
+        break execution;
+      }
 
       if (verbose) {
         log.debug(`${state}: ${Immediate.toString(encoded)}: op=${operation} dr=${dr} sr0=${sr0} sr1=${sr1}`);
@@ -987,10 +1062,12 @@ class VM {
 
       switch (operation) {
         case Operation.HALT:
-          return "halt";
+          result = "halt"; break execution;
 
         case Operation.WAIT:
-          return "wait";
+          // IP is left pointing at `wait`; `execute` advances it and
+          // enters the waiting state.
+          result = "wait"; break execution;
 
         case Operation.INT: {
           const interrupt = registers[sr0];
@@ -999,7 +1076,7 @@ class VM {
             // Interrupt return always continues execution (the scheduler may have
             // switched to a different task). Regular interrupts continue to execute
             // the handler.
-            return "continue";
+            break execution;
           }
           break;
         }
@@ -1013,7 +1090,7 @@ class VM {
             this.breakpointAddresses[virtualAddress]?.type === "read" &&
             !this.debugger
           ) {
-            return "break";
+            result = "break"; break execution;
           }
 
           const physicalAddress = mmu.translate(
@@ -1027,7 +1104,7 @@ class VM {
                 virtualAddress
               )} invalid mapping reading`
             );
-            return "continue";
+            break execution;
           }
 
           if (physicalAddress >= memorySize) {
@@ -1037,7 +1114,7 @@ class VM {
                 physicalAddress
               )} out of bounds reading`
             );
-            return "continue";
+            break execution;
           }
 
           const value = memory[physicalAddress];
@@ -1058,7 +1135,7 @@ class VM {
             this.breakpointAddresses[virtualAddress]?.type === "write" &&
             !this.debugger
           ) {
-            return "break";
+            result = "break"; break execution;
           }
 
           const physicalAddress = mmu.translate(
@@ -1072,7 +1149,7 @@ class VM {
                 virtualAddress
               )} invalid mapping writing at IP=${Address.toString(virtualIp)}`
             );
-            return "continue";
+            break execution;
           }
 
           if (physicalAddress >= memorySize) {
@@ -1082,7 +1159,7 @@ class VM {
                 physicalAddress
               )} out of bounds writing`
             );
-            return "continue";
+            break execution;
           }
 
           const oldValue = memory[physicalAddress];
@@ -1124,7 +1201,7 @@ class VM {
                 virtualAddress
               )} invalid mapping`
             );
-            return "continue";
+            break execution;
           }
 
           if (physicalAddress >= memorySize) {
@@ -1132,7 +1209,7 @@ class VM {
               FaultReason.OUT_OF_BOUNDS,
               `memory fault: ${Address.toString(physicalAddress)} out of bounds`
             );
-            return "continue";
+            break execution;
           }
 
           const constValue = memory[physicalAddress];
@@ -1161,6 +1238,10 @@ class VM {
           registers[dr] =
             Math.imul(registers[sr0], registers[sr1]) >>> 0;
           break;
+        // Division semantics (DIV, MOD, SDIV, SMOD): division by zero does
+        // not fault and produces 0 (x/0 is +/-Infinity or NaN, both of which
+        // `>>> 0` maps to 0). Quotients truncate toward zero. SDIV of
+        // INT_MIN by -1 wraps to INT_MIN; SMOD takes the sign of the dividend.
         case Operation.DIV:
           registers[dr] =
             (registers[sr0] / registers[sr1]) >>> 0;
@@ -1181,6 +1262,8 @@ class VM {
         case Operation.NOT:
           registers[dr] = ~registers[sr0] >>> 0;
           break;
+        // Shift semantics (SHL, SHR, SAR): only the low 5 bits of the shift
+        // count are used, i.e. the count is taken modulo 32.
         case Operation.SHL:
           registers[dr] =
             (registers[sr0] << (registers[sr1] & 0x1f)) >>> 0;
@@ -1312,8 +1395,7 @@ class VM {
           break;
         }
         case Operation.FTOI: {
-          const f = intToFloat(registers[sr0]);
-          registers[dr] = Math.trunc(f) >>> 0;
+          registers[dr] = floatToTruncatedInt(intToFloat(registers[sr0]));
           break;
         }
 
@@ -1336,28 +1418,31 @@ class VM {
 
         default:
           this.fault(FaultReason.UNIMPLEMENTED_INSTRUCTION, `unimplemented instruction: ${operation}`);
-          return "continue";
+          break execution;
       }
 
       // Advance.
       registers[Register.IP] += ipOffset;
 
-      // Check if we have stepped the requested number of times;
-      // there's a machine limit and a per-step limit; don't bother
-      // if we are already stopped.
-      this.stats.cycles++;
+      // Check if we have stepped the requested number of times; `stepLimit`
+      // folds the per-step limit and the machine total limit into a single
+      // comparison.
       stepCycles++;
+      if (stepCycles >= stepLimit) {
+        // Machine total limit.
+        if (stepCycles >= remainingCycles) {
+          this.stats.cycles += stepCycles;
+          this.critical(`exceeded max cycles ${this.maxCycles}`);
+        }
 
-      // Machine total limit.
-      if (maxCycles !== undefined && this.stats.cycles >= maxCycles) {
-        this.critical(`exceeded max cycles ${this.maxCycles}`);
-      }
-
-      // Per-step limit; release so that peripherals can run.
-      if (cycles !== undefined && stepCycles >= cycles) {
-        return "continue";
+        // Per-step limit; release so that peripherals can run.
+        break execution;
       }
     }
+
+    // Cycles are counted locally and synced once per step.
+    this.stats.cycles += stepCycles;
+    return result;
   }
 }
 

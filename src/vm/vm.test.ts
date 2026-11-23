@@ -362,6 +362,22 @@ describe("VM", () => {
     ]);
   });
 
+  test("edge semantics: ftoi saturates, division by zero is 0, shifts mod 32", () => {
+    return Promise.all([
+      expect(run(unaryOp(Operation.FTOI, floatToInt(NaN)))).resolves.toBe(0),
+      expect(run(unaryOp(Operation.FTOI, floatToInt(5e9)))).resolves.toBe(0xFFFFFFFF),
+      expect(run(unaryOp(Operation.FTOI, floatToInt(Infinity)))).resolves.toBe(0xFFFFFFFF),
+      expect(run(unaryOp(Operation.FTOI, floatToInt(-5e9)))).resolves.toBe(0x80000000),
+      expect(run(unaryOp(Operation.FTOI, floatToInt(3e9)))).resolves.toBe(3000000000),
+      expect(run(binaryOp(Operation.DIV, 7, 0))).resolves.toBe(0),
+      expect(run(binaryOp(Operation.MOD, 7, 0))).resolves.toBe(0),
+      expect(run(binaryOp(Operation.SDIV, (-7 >>> 0), 0))).resolves.toBe(0),
+      expect(run(binaryOp(Operation.SMOD, (-7 >>> 0), 0))).resolves.toBe(0),
+      expect(run(binaryOp(Operation.SHL, 1, 33))).resolves.toBe(2),
+      expect(run(binaryOp(Operation.SHR, 4, 33))).resolves.toBe(2),
+    ]);
+  });
+
   // Display peripheral tests
   describe("DisplayPeripheral", () => {
     // Helper: create a program that reads peripheral info and stores it, then halts
@@ -463,6 +479,22 @@ describe("VM", () => {
 
       // Verify control is back to READY
       expect(vm.dump(displayBase, 1)[0]).toBe(0x00);
+    });
+
+    test("FLIP with out-of-range framebuffer sets ERROR", async () => {
+      let rendererCalled = false;
+      const renderer = () => { rendererCalled = true; };
+
+      const display = new DisplayPeripheral(4, 2, renderer);
+      const vm = new VM({ size: 0x4000, peripherals: [display] });
+
+      // 8 pixels starting 4 words before the end of physical memory.
+      const displayBase = 0x300;
+      const program = new Program(createDisplayTestProgram(displayBase, 0x3FFC, []));
+      await vm.run(program.encode());
+
+      expect(rendererCalled).toBe(false);
+      expect(vm.dump(displayBase, 1)[0]).toBe(0xFF);
     });
 
     test("FLIP with null pointer does not call renderer", async () => {
@@ -1016,5 +1048,20 @@ describe("VM", () => {
       // Second reading should be >= first (time advances or stays same if very fast)
       expect(time2).toBeGreaterThanOrEqual(time1);
     });
+  });
+});
+
+describe("VM machine checks", () => {
+  test("unmapped fault handler reports an unhandled fault, not a double fault", async () => {
+    const vm = new VM({ cycles: 100 });
+    // 0xFFFFFFFF is an invalid instruction; no fault handler is mapped.
+    await expect(vm.run(Uint32Array.from([0xFFFFFFFF]))).rejects.toThrow(/unhandled fault/);
+  });
+
+  test("identity MMU page table may not overlap interrupt handler code", async () => {
+    await expect(new VM({ enableMmu: true, mmuPages: 32 }).run(Uint32Array.from([0])))
+      .rejects.toThrow(/Too many MMU pages: 32 \(max 31\)/);
+    await expect(new VM({ enableMmu: true, mmuPages: 31 }).run(Uint32Array.from([0])))
+      .resolves.toBe(0);
   });
 });

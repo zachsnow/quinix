@@ -200,4 +200,41 @@ describe('Fault Reason', () => {
 
     expect(result).toBe(INVALID_INSTRUCTION);
   });
+  test('out-of-range register index faults with INVALID_INSTRUCTION', async () => {
+    // mov r90 r1 (MOV=4, dr=90, sr0=1) is not a valid instruction: only
+    // r0-r63 and ip exist. It must fault rather than write past the
+    // register file (and clobber the interrupt table on save).
+    const result = await runQASM(`
+      constant r1 0x500
+      constant r2 0x05000000
+      store r1 r2
+      constant r1 0x501
+      constant r2 0x43
+      store r1 r2
+      constant r1 0x502
+      constant r2 0x02000000
+      store r1 r2
+      constant r1 0x503
+      constant r2 0x00000000
+      store r1 r2
+
+      constant r1 0x01
+      load r3 r1
+      constant r4 0x1
+      add r3 r3 r4
+      constant r2 0x500
+      store r3 r2
+      constant r1 0x44
+      constant r2 0x1
+      store r1 r2
+
+      constant r1 0x600
+      constant r2 0x045A0100  ; mov r90 r1
+      store r1 r2
+      constant r1 0x600
+      jmp r1
+    `, { cycles: 300 });
+
+    expect(result).toBe(INVALID_INSTRUCTION);
+  });
 });
