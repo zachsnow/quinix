@@ -659,7 +659,7 @@ class TemplateFunctionDeclaration extends BaseValueDeclaration {
     }
 
     // If we have already checked this instantiation, we're done.
-    const identifier = `${this.identifier}<${type}>`;
+    const identifier = `${this.identifier}<${type.toQualifiedString()}>`;
     const instantiation = this.instantiations.find((instantiation) => {
       return identifier === instantiation.identifier;
     });

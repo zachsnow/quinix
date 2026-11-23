@@ -177,7 +177,7 @@ class IdentifierExpression extends Expression {
       // each template instantiation so that when we compile the reference
       // to this function we will find it.
       const instantiatedType = cType.instantiate(context, new KindChecker(), this.typeArgs, this.location);
-      this.qualifiedIdentifier = `${qualifiedIdentifier}<${instantiatedType}>`;
+      this.qualifiedIdentifier = `${qualifiedIdentifier}<${instantiatedType.toQualifiedString()}>`;
       if (needsReference) {
         context.reference(this.qualifiedIdentifier);
       }
@@ -199,7 +199,7 @@ class IdentifierExpression extends Expression {
       // so we can emit it during compilation.
       return cType.extendInstantiators((ctx, k, instantiatedType: Type) => {
         this.instantiated = true;
-        this.qualifiedIdentifier = `${qualifiedIdentifier}<${instantiatedType}>`;
+        this.qualifiedIdentifier = `${qualifiedIdentifier}<${instantiatedType.toQualifiedString()}>`;
         if (needsReference) {
           context.reference(this.qualifiedIdentifier);
         }

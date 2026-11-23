@@ -186,6 +186,16 @@ abstract class Type extends Syntax {
   public get err(): boolean {
     return false;
   }
+
+  /**
+   * Returns a string representation of this type in which all type
+   * identifiers are fully qualified. Used to key and mangle template
+   * instantiations so that same-named types in different namespaces
+   * do not collide.
+   */
+  public toQualifiedString(): string {
+    return this.toString();
+  }
 }
 
 type Storage = 'global' | 'function' | 'parameter' | 'local';
@@ -339,6 +349,10 @@ class VariableType extends Type {
       return `'${this.id} -> ${this.binding}`;
     }
     return `'${this.id}`;
+  }
+
+  public toQualifiedString(): string {
+    return this.binding ? this.binding.toQualifiedString() : this.toString();
   }
 
   public substitute(typeTable: TypeTable): Type {
@@ -582,6 +596,10 @@ class TemplateInstantiationType extends Type {
   public toString() {
     return `(${this.type})<${this.typeArguments.join(', ')}>`;
   }
+
+  public toQualifiedString(): string {
+    return `(${this.type.toQualifiedString()})<${this.typeArguments.map((t) => t.toQualifiedString()).join(', ')}>`;
+  }
 }
 writeOnce(TemplateInstantiationType, 'instantiatedType', true);
 
@@ -657,6 +675,10 @@ class DotType extends Type {
 
   public toString() {
     return `(${this.type}).${this.identifier}`;
+  }
+
+  public toQualifiedString(): string {
+    return `(${this.type.toQualifiedString()}).${this.identifier}`;
   }
 
   public get scalar(): boolean {
@@ -740,6 +762,11 @@ class FunctionType extends Type {
   public toString() {
     const args = this.argumentTypes.map((arg) => arg.toString()).join(', ');
     return `(${args}) => ${this.returnType}`;
+  }
+
+  public toQualifiedString(): string {
+    const args = this.argumentTypes.map((arg) => arg.toQualifiedString()).join(', ');
+    return `(${args}) => ${this.returnType.toQualifiedString()}`;
   }
 }
 
@@ -882,6 +909,10 @@ class IdentifierType extends Type {
   public toString() {
     return this.identifier;
   }
+
+  public toQualifiedString(): string {
+    return this.qualifiedIdentifier ?? this.identifier;
+  }
 }
 writeOnce(IdentifierType, 'qualifiedIdentifier', true);
 writeOnce(IdentifierType, 'type', true);
@@ -921,6 +952,10 @@ class PointerType extends Type {
 
   public toString() {
     return `* ${this.type}`;
+  }
+
+  public toQualifiedString(): string {
+    return `* ${this.type.toQualifiedString()}`;
   }
 
   public substitute(typeTable: TypeTable): Type {
@@ -977,6 +1012,10 @@ class ArrayType extends Type {
 
   public toString() {
     return `${this.type}[${Immediate.toString(this.length, 1)}]`;
+  }
+
+  public toQualifiedString(): string {
+    return `${this.type.toQualifiedString()}[${Immediate.toString(this.length, 1)}]`;
   }
 }
 
@@ -1143,6 +1182,10 @@ class SliceType extends Type {
   public toString() {
     return `${this.type}[]`;
   }
+
+  public toQualifiedString(): string {
+    return `${this.type.toQualifiedString()}[]`;
+  }
 }
 
 type Member = {
@@ -1268,6 +1311,13 @@ class StructType extends Type {
     }).join('\n');
 
     return 'struct {' + indent('\n' + members) + '\n}';
+  }
+
+  public toQualifiedString(): string {
+    const members = this.members.map((member) => {
+      return `${member.identifier}: ${member.type.toQualifiedString()};`;
+    }).join(' ');
+    return `struct { ${members} }`;
   }
 
   public substitute(typeTable: TypeTable): Type {
