@@ -5,21 +5,40 @@ namespace std::buffered {
   .constant global WRITE: byte = 0x1;
   .constant global READ: byte = 0x2;
   .constant global PENDING: byte = 0x3;
-  .constant global ERROR: byte = 0x4;
+  .constant global ERROR: byte = 0xffffffff;
 
   // Write to a buffered peripheral.
+  // Data larger than the peripheral's capacity (at control + 1) is written
+  // in chunks: each chunk's `size` is the remaining length, so the
+  // peripheral knows more data follows while `size` exceeds its capacity.
   // Returns: true when the peripheral has returned to the `READY` state
   // after writing, false otherwise.
   function write(control: *byte, size: *byte, buffer: *byte, data: string): bool {
-    *size = len data;
-    for (var i = 0; i < len data; i = i + 1) {
-      buffer[unsafe i] = data[i];
+    var capacity = *<unsafe *byte>(<unsafe byte>control + 1);
+    if (capacity == 0) {
+      return false;
     }
+    var offset: byte = 0;
+    while (true) {
+      var remaining = len data - offset;
+      var n = remaining > capacity ? capacity : remaining;
+      *size = remaining;
+      for (var i: byte = 0; i < n; i = i + 1) {
+        buffer[unsafe i] = data[offset + i];
+      }
 
-    *control = WRITE;
-    std::wait_while(control, PENDING);
+      *control = WRITE;
+      std::wait_while(control, PENDING);
+      if (*control != READY) {
+        return false;
+      }
 
-    return *control == READY;
+      offset = offset + n;
+      if (offset >= len data) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // Read the size of available data from a buffered peripheral.

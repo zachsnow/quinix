@@ -14,6 +14,9 @@ namespace std {
     next: * block;
   };
 
+  // Number of detected (and ignored) double frees.
+  global double_frees: byte = 0;
+
   // The head of the block list.
   global blocks: * block = null;
 
@@ -94,6 +97,13 @@ namespace std {
     }
 
     var b = <unsafe * block>(<unsafe byte>pointer - sizeof block);
+
+    // Cheap double-free detection: the block must currently be allocated.
+    // (No console is available to every allocator user, so just count.)
+    if (!b->allocated) {
+      double_frees = double_frees + 1;
+      return;
+    }
     b->allocated = false;
 
     _merge_blocks();

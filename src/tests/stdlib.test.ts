@@ -648,3 +648,87 @@ describe('std::buffered', () => {
     `, { cycles: 10000 });
   });
 });
+
+describe('std: regressions', () => {
+  test('utoa fills an exactly-sized buffer', () => {
+    return expectQLLOutput('ff', `
+      function main(): byte {
+        var buffer: byte[2];
+        std::console::print(std::str::utoa(0xff, buffer, 16));
+        return 0;
+      }
+    `, { cycles: 20000 });
+  });
+
+  test('utoa returns empty when the buffer is too small', () => {
+    return expectQLLWithStd(0, `
+      function main(): byte {
+        var buffer: byte[1];
+        return len std::str::utoa(0xff, buffer, 16);
+      }
+    `, { cycles: 20000 });
+  });
+
+  test('itoa handles the most negative int', () => {
+    return expectQLLOutput('-2147483648', `
+      function main(): byte {
+        var buffer: byte[11];
+        var n: int = <unsafe int>0x80000000;
+        std::console::print(std::str::itoa(n, buffer, 10));
+        return 0;
+      }
+    `, { cycles: 50000 });
+  });
+
+  test('vector created with capacity 0 can grow', () => {
+    return expectQLLWithStd(3, `
+      function main(): byte {
+        var v = std::vector::create<byte>(0);
+        std::vector::add(&v, 1);
+        std::vector::add(&v, 2);
+        std::vector::add(&v, 3);
+        return v[2];
+      }
+    `, { cycles: 50000 });
+  });
+
+  test('copy returns the number of elements copied', () => {
+    return expectQLLWithStd(2, `
+      function main(): byte {
+        var src: byte[5] = [1, 2, 3, 4, 5];
+        var dst: byte[2];
+        return std::copy<byte>(dst, src);
+      }
+    `);
+  });
+
+  test('buffered write splits data larger than the peripheral capacity', () => {
+    const expected = 'abcdefghij'.repeat(60);
+    return expectQLLOutput(expected, `
+      function main(): byte {
+        var s = new byte[600];
+        for (var i = 0; i < 600; i = i + 1) {
+          s[i] = 97 + i % 10;
+        }
+        std::console::print(s);
+        return 0;
+      }
+    `, { cycles: 200000 });
+  });
+
+  test('dealloc detects and ignores a double free', () => {
+    return expectQLLWithStd(1, `
+      function main(): byte {
+        var p = new byte = 1;
+        delete p;
+        delete p;
+        var q = new byte = 2;
+        var r = new byte = 3;
+        if (q == r) {
+          return 100;
+        }
+        return std::double_frees;
+      }
+    `, { cycles: 50000 });
+  });
+});

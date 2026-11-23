@@ -2,7 +2,6 @@ namespace kernel {
   namespace scheduler {
     type task = struct {
       id: byte;
-      killed: bool;
       state: interrupts::state;
       table: * memory::table;
       next: * task;
