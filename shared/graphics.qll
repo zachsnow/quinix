@@ -234,10 +234,19 @@ namespace graphics {
       return <unsafe *byte>(<unsafe byte>&FONT_DATA + index * 8);
     }
 
-    // Draw a single character (fast version - no bounds checking)
+    // Draw a single character, clipped to the framebuffer.
     function draw_char(fb: *framebuffer, x: byte, y: byte, c: byte, fg: byte, bg: byte): void {
       var glyph = get_glyph(c);
       var width = fb->width;
+      if (width < 8 || x > width - 8 || fb->height < 8 || y > fb->height - 8) {
+        // Not entirely visible: draw (and clip) each pixel individually.
+        for (var j: byte = 0; j < 8; j = j + 1) {
+          for (var i: byte = 0; i < 8; i = i + 1) {
+            set_pixel(fb, x + i, y + j, (glyph[unsafe j] & (0x80 >> i)) ? fg : bg);
+          }
+        }
+        return;
+      }
       var base = y * width + x;
       for (var row: byte = 0; row < 8; row = row + 1) {
         var bits = glyph[unsafe row];
