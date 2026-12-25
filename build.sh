@@ -24,7 +24,7 @@ run_peggy src/assembly/parser.prelude.ts src/assembly/parser.ts src/assembly/par
 echo "Building lowlevel parsers..."
 
 # Create temp directory for concatenated grammar files
-GRAMMAR_DIR=$(mktemp -d)
+GRAMMAR_DIR=$(mktemp -d "${TMPDIR:-/tmp}/quinix.XXXXXX")
 trap 'rm -rf "$GRAMMAR_DIR"' EXIT
 
 cat src/lowlevel/types-parser.pegjs src/lowlevel/base-parser.pegjs > "$GRAMMAR_DIR/types.pegjs"

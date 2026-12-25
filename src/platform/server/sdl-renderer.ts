@@ -103,35 +103,28 @@ const WASD_MAP: Record<number, number> = {
 
 export type KeyCallback = (keyState: Int32Array) => void;
 
-// Find SDL2 library path based on platform
-function getSDLPath(): string {
-  if (process.platform === "darwin") {
-    // Try Homebrew paths
-    const paths = [
-      "/opt/homebrew/lib/libSDL2.dylib",  // Apple Silicon
-      "/usr/local/lib/libSDL2.dylib",      // Intel
-      "libSDL2.dylib",                      // System path
-    ];
-    for (const p of paths) {
-      try {
-        // Test if file exists by trying to open it
-        Bun.file(p).size;
-        return p;
-      } catch {
-        continue;
-      }
-    }
-    return "libSDL2.dylib";  // Fall back to system search
-  } else if (process.platform === "linux") {
-    return "libSDL2.so";
-  } else if (process.platform === "win32") {
-    return "SDL2.dll";
+// SDL2 library names to try, in order, for the current platform.
+function getSDLPaths(): string[] {
+  switch (process.platform) {
+    case "darwin":
+      return [
+        "/opt/homebrew/lib/libSDL2.dylib",  // Apple Silicon
+        "/usr/local/lib/libSDL2.dylib",      // Intel
+        "libSDL2.dylib",                      // System path
+      ];
+    case "linux":
+      return [
+        "libSDL2-2.0.so.0",  // Runtime package
+        "libSDL2.so",         // Development package
+      ];
+    case "win32":
+      return ["SDL2.dll"];
   }
   throw new Error(`Unsupported platform: ${process.platform}`);
 }
 
 // SDL2 FFI bindings
-const sdl = dlopen(getSDLPath(), {
+const SDL_SYMBOLS = {
   SDL_SetHint: {
     args: [FFIType.cstring, FFIType.cstring],
     returns: FFIType.i32,
@@ -196,7 +189,27 @@ const sdl = dlopen(getSDLPath(), {
     args: [FFIType.ptr],
     returns: FFIType.void,
   },
-});
+} as const;
+
+function openSDL() {
+  let error: unknown;
+  for (const path of getSDLPaths()) {
+    try {
+      return dlopen(path, SDL_SYMBOLS);
+    } catch (e) {
+      error = e;
+    }
+  }
+  throw error;
+}
+
+let sdlLibrary: ReturnType<typeof openSDL> | undefined;
+
+// Loaded on first use so that the VM runs without SDL when there is no display.
+function loadSDL() {
+  sdlLibrary ??= openSDL();
+  return sdlLibrary;
+}
 
 // SDL_WINDOWPOS_CENTERED
 const SDL_WINDOWPOS_CENTERED = 0x2FFF0000;
@@ -222,6 +235,8 @@ export function createSDLRenderer(
   onKey?: KeyCallback,
   onQuit: () => void = defaultOnQuit,
 ): { renderer: DisplayRenderer; cleanup: () => void } {
+  const sdl = loadSDL();
+
   // Set app name hint before init (for macOS menu bar)
   const appNameHint = Buffer.from("SDL_APP_NAME\0", "utf8");
   const appNameValue = Buffer.from("Quinix\0", "utf8");
