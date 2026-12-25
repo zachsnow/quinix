@@ -12,6 +12,7 @@ import path from 'path';
 import { Memory } from '@/lib/types';
 import { VM } from '@/vm/vm';
 import { ClockPeripheral, Peripheral, TimerPeripheral } from '@/vm/peripherals';
+import { USER_ABORT_INTERRUPT } from '@/lowlevel/compiler';
 import { LowLevelProgram } from '@/lowlevel/lowlevel';
 import { AssemblyProgram } from '@/assembly/assembly';
 import {
@@ -62,7 +63,7 @@ function compileUser(source: string, asm: string = ''): Uint32Array {
   if (asm) {
     entry.push(AssemblyProgram.parse(asm, 'test.qasm'));
   }
-  const combined = AssemblyProgram.concat([...entry, program.compile('test')]);
+  const combined = AssemblyProgram.concat([...entry, program.compile('test', { abortInterrupt: USER_ABORT_INTERRUPT })]);
   const [asmMessages, binary] = combined.assemble();
   if (!binary) {
     throw new Error(`assemble error:\n${asmMessages}`);
