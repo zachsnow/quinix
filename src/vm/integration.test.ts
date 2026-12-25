@@ -297,7 +297,9 @@ describe("Integration: interrupt lifecycle", () => {
 
     expect(assembled.success).toBe(true);
 
-    const vm = new VM({ cycles: 50_000_000 });
+    // No cycle limit: the interrupt fires in real time, and how many cycles pass
+    // while waiting depends on the runtime. The test timeout is the backstop.
+    const vm = new VM();
 
     // Fire interrupt after a short delay to wake VM from WAIT.
     // The VM idles in a cycle-advancing loop until release() yields
@@ -341,7 +343,9 @@ describe("Integration: interrupt lifecycle", () => {
     `);
     expect(assembled.success).toBe(true);
 
-    const vm = new VM({ cycles: 50_000_000 });
+    // No cycle limit: the interrupt fires in real time, and how many cycles pass
+    // while waiting depends on the runtime. The test timeout is the backstop.
+    const vm = new VM();
     setTimeout(() => {
       vm.interrupt(2);
     }, 20);
