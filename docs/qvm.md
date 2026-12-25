@@ -20,7 +20,7 @@ The VM's physical memory is organized with reserved regions at low addresses:
 0x0080 - 0x00FF  Identity page table (only with `enableMmu`; max 31 pages)
 0x0100 - 0x01FF  Interrupt handler code
 0x0200 - 0x02FF  Peripheral table
-0x0300 - ...     Peripheral memory
+0x0300 - 0x0FFF  Peripheral memory
 0x1000 - ...     Program load address
 ```
 
@@ -87,6 +87,7 @@ Faults trigger interrupt 0x1, and the reason is written to the interrupt table a
 | 0x03 | MEMORY_FAULT | Address not mapped with the required access flags |
 | 0x04 | OUT_OF_BOUNDS | Physical address beyond the end of memory |
 | 0x05 | INVALID_INTERRUPT | Interrupt above `count`, or an interrupt return to `ip` 0 |
+| 0x06 | PRIVILEGED_INSTRUCTION | `halt` while address translation is active |
 
 Faults are not masked when interrupts are disabled. If a fault occurs while handling another interrupt, the fault handler replaces the current handler. A double fault (fault during fault handling) terminates the VM. If no fault handler is mapped, the VM terminates with an "unhandled fault" error.
 
@@ -120,7 +121,7 @@ The VM executes in a loop:
 The `wait` instruction halts the CPU until an interrupt is dispatched; when the handler returns, execution continues at the instruction after `wait`. An interrupt that arrives while interrupts are disabled is ignored and does not wake the CPU. Cycle-based peripherals (timer, clock) continue to advance during WAIT: on each idle iteration the VM advances virtual time by `peripheralFrequency` cycles, ticks peripherals, and yields, until an interrupt is dispatched. The `cycles` limit applies to these idle cycles, too.
 
 The VM halts when:
-- `halt` instruction executes (returns r0)
+- `halt` instruction executes (returns r0), unless it faults because address translation is active
 - A fault occurs with no fault handler mapped ("unhandled fault"), or a double fault occurs
 - Maximum cycle count exceeded
 
@@ -153,6 +154,6 @@ The VM tracks execution statistics:
 ## Debugging
 
 The VM supports:
-- **Breakpoints** - Execute/read/write breakpoints on virtual addresses
+- **Breakpoints** - Execute/read/write breakpoints on virtual addresses (ignored without a debugger)
 - **Watchpoints** - Callbacks on physical address range access
 - **Debugger factory** - Pluggable interactive debugger support

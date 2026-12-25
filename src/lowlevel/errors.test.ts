@@ -431,4 +431,16 @@ describe('Error Recovery', () => {
   test('accepts CRLF line endings', () => {
     expect(compileQLL('function main(): byte {\r\n  return 1; // one\r\n}\r\n').success).toBe(true);
   });
+
+  test('errors in nested binary expressions are located', () => {
+    const program = LowLevelProgram.concat([LowLevelProgram.parse(`
+      function main(): byte {
+        var a: byte = 1;
+        return a && a == a && a == a;
+      }
+    `, 'test.qll')]);
+    const errors = program.typecheck().errors;
+    expect(errors.length).toBeGreaterThan(0);
+    errors.forEach((e) => expect(String(e.location)).toContain('test.qll(4)'));
+  });
 });

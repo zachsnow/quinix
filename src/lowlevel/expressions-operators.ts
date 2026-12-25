@@ -2,6 +2,7 @@ import { ConstantDirective, ImmediateConstant, InstructionDirective, LabelDirect
 import { Immediate } from '@/lib/types';
 import { Instruction, Operation, Register } from '@/vm/instructions';
 import { InternalError } from '@/lib/util';
+import type { IFileRange, IParseOptions } from '@/lib/util';
 import { Compiler } from './compiler';
 import { TypeTable } from './tables';
 import { KindChecker, TypeChecker } from './typechecker';
@@ -453,9 +454,9 @@ class BinaryExpression extends Expression {
     return `(${this.left}) ${this.operator} (${this.right})`;
   }
 
-  public static build(left: Expression, tail: [BinaryOperator, Expression][]): Expression {
+  public static build(left: Expression, tail: [BinaryOperator, Expression][], range?: IFileRange, text: string = '', options?: IParseOptions): Expression {
     return tail.reduce((left, [op, right]) => {
-      return new BinaryExpression(op, left, right);
+      return new BinaryExpression(op, left, right).at(range!, text, options);
     }, left);
   }
 }
@@ -797,9 +798,9 @@ class ConditionalExpression extends Expression {
     return `(${this.condition}) ? (${this.ifExpression}) : (${this.elseExpression})`;
   }
 
-  public static build(left: Expression, tail: [Expression, Expression][]) {
+  public static build(left: Expression, tail: [Expression, Expression][], range?: IFileRange, text: string = '', options?: IParseOptions) {
     return tail.reduce((left, [ifExpression, elseExpression]) => {
-      return new ConditionalExpression(left, ifExpression, elseExpression);
+      return new ConditionalExpression(left, ifExpression, elseExpression).at(range!, text, options);
     }, left);
   }
 }
