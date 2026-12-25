@@ -35,6 +35,14 @@ namespace kernel {
     .constant global MEMORY_FAULT: fault_reason = 0x3;
     .constant global OUT_OF_BOUNDS: fault_reason = 0x4;
     .constant global INVALID_INTERRUPT: fault_reason = 0x5;
+    .constant global PRIVILEGED_INSTRUCTION: fault_reason = 0x6;
+
+    // Compiled QLL runtime checks put one of these in r0 and then execute
+    // `halt`, which faults with PRIVILEGED_INSTRUCTION in a user process.
+    // They must match the error codes in src/lowlevel/compiler.ts.
+    .constant global NULL_ERROR: byte = 0xe0000000;
+    .constant global BOUNDS_ERROR: byte = 0xe0000001;
+    .constant global CAPACITY_ERROR: byte = 0xe0000002;
 
     // The fault reason is stored at address 0x43 (after 65 saved registers + 2 header bytes).
     global reason: * fault_reason = <unsafe * fault_reason>0x43;

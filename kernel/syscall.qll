@@ -43,7 +43,7 @@ namespace kernel {
         return;
       }
 
-      // Remember the calling task: some syscalls (EXIT, YIELD) switch tasks,
+      // Remember the calling task: some syscalls (EXIT, YIELD, console READ) switch tasks,
       // after which interrupts::state holds a different task's registers.
       // Only write the result if we are returning to the caller.
       var caller = scheduler::current_task;
@@ -174,6 +174,7 @@ namespace kernel {
 
     // READ: arg0 = handle, arg1 = address of a byte[] slice; reads up to
     // `len` of the slice. Returns the number of bytes read, or -1 on error.
+    // Reading console input blocks the caller; other processes keep running.
     function _read(sc: syscall): byte {
       var handle = <fs::handle>sc.arg0;
       var us = _user_slice(<unsafe * byte>sc.arg1, memory::flags::WRITE);
@@ -183,22 +184,14 @@ namespace kernel {
       }
 
       if (handle == fs::handle::INPUT) {
-        var temp_buffer: byte[256];
-        var read_limit: byte = us.length > 256 ? 256 : us.length;
-        var temp_slice = temp_buffer[0:read_limit];
-        var read_count = std::buffered::read(
-          &peripherals::debug_input->control,
-          &peripherals::debug_input->size,
-          &peripherals::debug_input->buffer[unsafe 0],
-          temp_slice
-        );
-        if (read_count == -1) {
+        if (!peripherals::debug_input) {
           return -1;
         }
-        for (var i: byte = 0; i < read_count; i = i + 1) {
-          us.data[unsafe i] = temp_buffer[i];
-        }
-        return read_count;
+        // Block the caller and run something else. If the input was already
+        // there the caller may still be current, with its result in r0.
+        scheduler::block_on_input(us.data, us.length);
+        scheduler::_schedule_task(interrupts::state);
+        return interrupts::state->registers[0];
       }
 
       var slot = _file_slot(handle);

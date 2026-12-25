@@ -19,7 +19,9 @@ namespace kernel {
     // one word for a slice-typed global initialized to `null`.
     global processes: std::vector<* process> = std::vector::create<* process>(MAX_PROCESSES);
 
-    function _fault_reason_string(reason: fault_reason): byte[] {
+    // Describe a fault. `r0` is the faulting code's r0, which identifies
+    // failed QLL runtime checks.
+    function _fault_reason_string(reason: fault_reason, r0: byte): byte[] {
       if (reason == fault_reason::INVALID_INSTRUCTION) {
         return "invalid instruction";
       }
@@ -35,6 +37,18 @@ namespace kernel {
       if (reason == fault_reason::INVALID_INTERRUPT) {
         return "invalid interrupt";
       }
+      if (reason == fault_reason::PRIVILEGED_INSTRUCTION) {
+        if (r0 == fault_reason::NULL_ERROR) {
+          return "null pointer";
+        }
+        if (r0 == fault_reason::BOUNDS_ERROR) {
+          return "index out of bounds";
+        }
+        if (r0 == fault_reason::CAPACITY_ERROR) {
+          return "capacity exceeded";
+        }
+        return "privileged instruction";
+      }
       return "unknown";
     }
 
@@ -42,13 +56,14 @@ namespace kernel {
     .export function _error_interrupt(): void {
       var reason = *fault_reason::reason;
       var ip = interrupts::state->ip;
+      var r0 = interrupts::state->registers[0];
 
       // A fault while the kernel task is running is a kernel bug.
       if (!scheduler::current_task || !scheduler::current_task->table) {
         std::console::print("kernel fault at ");
         print_hex(ip);
         std::console::print(": ");
-        std::console::print(_fault_reason_string(reason));
+        std::console::print(_fault_reason_string(reason, r0));
         std::console::print("\n");
         panic("kernel: fault in kernel mode");
       }
@@ -56,7 +71,7 @@ namespace kernel {
       std::console::print("process: fault at ");
       print_hex(ip);
       std::console::print(": ");
-      std::console::print(_fault_reason_string(reason));
+      std::console::print(_fault_reason_string(reason, r0));
       std::console::print("\n");
 
       // Kill the faulting process.
@@ -159,6 +174,12 @@ namespace kernel {
         task = task,
         table = table,
       };
+      if (!process) {
+        log("process: failed to create process struct");
+        scheduler::destroy_task(task);
+        memory::destroy_table(table);
+        return 0;
+      }
 
       std::vector::add(&processes, process);
 
@@ -244,14 +265,15 @@ namespace kernel {
       return false;
     }
 
-    // Wait (with interrupts enabled) for a process to exit. Called from the
-    // kernel task.
+    // Wait for a process to exit. Called from the kernel task. Interrupts are
+    // enabled only while waiting: a process may exit during any interrupt, so
+    // the process list must not be read with interrupts enabled.
     function wait(pid: byte): void {
-      support::enable_interrupts();
       while (exists(pid)) {
+        support::enable_interrupts();
         support::wait_for_interrupt();
+        support::disable_interrupts();
       }
-      support::disable_interrupts();
     }
 
     // Load an executable from QFS and create a process. The file must be

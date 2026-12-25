@@ -9,63 +9,15 @@ namespace shell {
     cwd_len = 1;
   }
 
-  function str_eq(a: string, b: string): bool {
-    if (len a != len b) {
-      return false;
-    }
-    for (var i = 0; i < len a; i = i + 1) {
-      if (a[i] != b[i]) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  function str_eq_n(a: string, b: byte[], b_len: byte): bool {
-    if (len a != b_len) {
-      return false;
-    }
-    for (var i = 0; i < len a; i = i + 1) {
-      if (a[i] != b[i]) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  // Print a string with known length.
+  // Print the first `s_len` characters of `s`.
   function _print_n(s: byte[], s_len: byte): void {
-    for (var i = 0; i < s_len; i = i + 1) {
-      var c: byte[1];
-      c[0] = s[i];
-      std::console::print(c);
-    }
+    std::console::print(s[0:s_len]);
   }
 
   // Print a number in decimal.
   function _print_num(n: byte): void {
     var buf: byte[12];
-    var i: byte = 0;
-
-    if (n == 0) {
-      std::console::print("0");
-      return;
-    }
-
-    // Build digits in reverse.
-    while (n > 0) {
-      buf[i] = 48 + (n % 10);  // "0" + digit
-      n = n / 10;
-      i = i + 1;
-    }
-
-    // Print in correct order.
-    while (i > 0) {
-      i = i - 1;
-      var c: byte[1];
-      c[0] = buf[i];
-      std::console::print(c);
-    }
+    std::console::print(std::str::utoa(n, buf, 10));
   }
 
   // Terminal color helpers.
@@ -154,6 +106,14 @@ namespace shell {
     return false;
   }
 
+  // The index of the first non-space in [start, end), or `end`.
+  function _skip_spaces(s: byte[], start: byte, end: byte): byte {
+    while (start < end && s[start] == 32) {
+      start = start + 1;
+    }
+    return start;
+  }
+
   function cmd_help(): void {
     std::console::print("Commands: help, pwd, cd, ls, cat, touch, rm, mkdir, run, verbose, exit\n");
   }
@@ -228,14 +188,11 @@ namespace shell {
           }
 
           // Print filename (up to 24 chars).
-          for (var n: byte = 0; n < 24; n = n + 1) {
-            if (entry.name[n] == 0) {
-              break;
-            }
-            var c: byte[1];
-            c[0] = entry.name[n];
-            std::console::print(c);
+          var name_len: byte = 0;
+          while (name_len < 24 && entry.name[name_len] != 0) {
+            name_len = name_len + 1;
           }
+          _print_n(entry.name, name_len);
 
           // Reset color if directory.
           if ((entry.flags & kernel::fs::qfs::DIRENT_DIRECTORY) != 0) {
@@ -417,11 +374,9 @@ namespace shell {
       return;
     }
 
-    // Program args: everything after the first space.
-    var prog_args: byte[] = args[0:0];
-    if (path_end + 1 < args_len) {
-      prog_args = args[path_end + 1:args_len];
-    }
+    // Program args: everything after the path.
+    var args_start = _skip_spaces(args, path_end, args_len);
+    var prog_args: byte[] = args[args_start:args_len];
 
     var pid = kernel::process::load_executable(path[0:path_len], 0, prog_args, len prog_args);
     if (pid == 0) {
@@ -433,10 +388,11 @@ namespace shell {
   }
 
   function cmd_verbose(args: byte[], args_len: byte): void {
-    if (str_eq_n("on", args, args_len)) {
+    var arg = args[0:args_len];
+    if (std::str::equal(arg, "on")) {
       kernel::verbose = true;
       std::console::print("Verbose mode on.\n");
-    } else if (str_eq_n("off", args, args_len)) {
+    } else if (std::str::equal(arg, "off")) {
       kernel::verbose = false;
       std::console::print("Verbose mode off.\n");
     } else if (args_len == 0) {
@@ -481,11 +437,19 @@ namespace shell {
       } else if (input_len == 0) {
         // Empty line, do nothing
       } else {
+        // Ignore leading and trailing spaces.
         var line_len: byte = input_len;
+        while (line_len > 0 && line[line_len - 1] == 32) {
+          line_len = line_len - 1;
+        }
+        var cmd_start = _skip_spaces(line, 0, line_len);
+        if (cmd_start == line_len) {
+          continue;
+        }
 
         // Find the first space to split command from args.
         var cmd_end: byte = line_len;
-        for (var i = 0; i < line_len; i = i + 1) {
+        for (var i = cmd_start; i < line_len; i = i + 1) {
           if (line[i] == 32) {  // space character
             cmd_end = i;
             break;
@@ -495,44 +459,42 @@ namespace shell {
         // Extract command.
         var cmd: byte[0x20];
         var cmd_len: byte = 0;
-        for (var j = 0; j < cmd_end && j < cap cmd; j = j + 1) {
-          cmd[j] = line[j];
+        for (var j = cmd_start; j < cmd_end && cmd_len < cap cmd; j = j + 1) {
+          cmd[cmd_len] = line[j];
           cmd_len = cmd_len + 1;
         }
 
-        // Extract args (everything after the space).
+        // Extract args (everything after the command).
         var args: byte[0x100];
         var args_len: byte = 0;
-        var args_start = cmd_end + 1;
-        if (args_start < line_len) {
-          for (var k = args_start; k < line_len; k = k + 1) {
-            args[k - args_start] = line[k];
-            args_len = args_len + 1;
-          }
+        for (var k = _skip_spaces(line, cmd_end, line_len); k < line_len; k = k + 1) {
+          args[args_len] = line[k];
+          args_len = args_len + 1;
         }
 
         // Dispatch commands.
-        if (str_eq_n("help", cmd, cmd_len)) {
+        var command = cmd[0:cmd_len];
+        if (std::str::equal(command, "help")) {
           cmd_help();
-        } else if (str_eq_n("pwd", cmd, cmd_len)) {
+        } else if (std::str::equal(command, "pwd")) {
           cmd_pwd();
-        } else if (str_eq_n("cd", cmd, cmd_len)) {
+        } else if (std::str::equal(command, "cd")) {
           cmd_cd(args, args_len);
-        } else if (str_eq_n("ls", cmd, cmd_len)) {
+        } else if (std::str::equal(command, "ls")) {
           cmd_ls(args, args_len);
-        } else if (str_eq_n("cat", cmd, cmd_len)) {
+        } else if (std::str::equal(command, "cat")) {
           cmd_cat(args, args_len);
-        } else if (str_eq_n("touch", cmd, cmd_len)) {
+        } else if (std::str::equal(command, "touch")) {
           cmd_touch(args, args_len);
-        } else if (str_eq_n("rm", cmd, cmd_len)) {
+        } else if (std::str::equal(command, "rm")) {
           cmd_rm(args, args_len);
-        } else if (str_eq_n("mkdir", cmd, cmd_len)) {
+        } else if (std::str::equal(command, "mkdir")) {
           cmd_mkdir(args, args_len);
-        } else if (str_eq_n("run", cmd, cmd_len)) {
+        } else if (std::str::equal(command, "run")) {
           cmd_run(args, args_len);
-        } else if (str_eq_n("verbose", cmd, cmd_len)) {
+        } else if (std::str::equal(command, "verbose")) {
           cmd_verbose(args, args_len);
-        } else if (str_eq_n("exit", cmd, cmd_len)) {
+        } else if (std::str::equal(command, "exit")) {
           cmd_exit();
         } else {
           _print_n(cmd, cmd_len);

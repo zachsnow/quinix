@@ -217,7 +217,18 @@ interface KernelRun {
   cycles: number;
 }
 
-async function runKernel(disk: Disk, lines: string[], maxCycles: number = 20_000_000): Promise<KernelRun> {
+interface KernelOptions {
+  // Replaces the default input, which has every line ready immediately.
+  input?: (output: DebugOutputPeripheral) => DebugInputPeripheral;
+  // Called with the VM before it runs.
+  setup?: (vm: VM, kernel: Memory) => void;
+  // Called when a breakpoint added by `setup` is hit.
+  onBreak?: (vm: VM) => void;
+}
+
+async function runKernel(
+  disk: Disk, lines: string[], maxCycles: number = 20_000_000, options: KernelOptions = {}
+): Promise<KernelRun> {
   await disk.flush();
   const binary = Memory.fromBytes(new Uint8Array(fs.readFileSync(KERNEL_BIN)));
   const output = new CaptureOutputPeripheral();
@@ -226,15 +237,40 @@ async function runKernel(disk: Disk, lines: string[], maxCycles: number = 20_000
     new ClockPeripheral(),
     new DebugBreakPeripheral(),
     output,
-    new DebugInputPeripheral([...lines, 'exit']),
+    options.input ? options.input(output) : new DebugInputPeripheral([...lines, 'exit']),
     new DebugFilePeripheral(path.dirname(KERNEL_BIN)),
     new BlockDevicePeripheral(disk.storage, SECTOR_SIZE_WORDS),
   ];
-  const vm = new VM({ debug: false, peripherals, cycles: maxCycles });
+  const vm: VM = new VM({
+    debug: false,
+    peripherals,
+    cycles: maxCycles,
+    debuggerFactory: () => ({
+      start: async () => {
+        options.onBreak?.(vm);
+        return undefined;
+      },
+    }),
+  });
+  options.setup?.(vm, binary);
   const result = await vm.run(binary);
   return { output: output.output, result, cycles: vm.stats.cycles };
 }
 
+// Input whose lines arrive only once the given text has been output.
+class CuedInputPeripheral extends DebugInputPeripheral {
+  public constructor(private readonly output: DebugOutputPeripheral, private readonly cues: [string, string][]) {
+    super();
+  }
+
+  protected async onRead(): Promise<number[]> {
+    const [cue, line] = this.cues.shift()!;
+    while (!this.output.output.includes(cue)) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    return [...line].map((c) => c.codePointAt(0)!);
+  }
+}
 
 // === User programs ===
 
@@ -313,7 +349,7 @@ function main(): byte {
   check(n == 13 && std::str::equal(buf[0:n], "hello world!!"), "read-back");
 
   h = lib::open("/data/out.txt", lib::mode::READ);
-  check(<byte>lib::write(h, "x") <= 0, "write-readonly");
+  check(<byte>lib::write(h, "x") == -1, "write-readonly");
   lib::close(h);
 
   h = lib::open("/data/out.txt", lib::mode::WRITE);
@@ -617,5 +653,191 @@ function main(): byte {
     expect(count(out, 'rm: failed to delete')).toBe(1);
     expect(out).not.toContain('sub');
     expect(run.result).toBe(0);
+  });
+
+  test('failed runtime checks kill only the process', async () => {
+    const program = (body: string) => `
+function main(args: string): byte {
+  var a: byte[4];
+  var i = 7 + len args;
+  var p: * byte = null;
+  ${body}
+  lib::print("unreachable\\n");
+  return 0;
+}
+`;
+    const disk = baseDisk()
+      .mkdir('/t')
+      .addProgram('/t/bounds', program('a[i] = 1;'))
+      .addProgram('/t/null', program('*p = 1;'))
+      .addProgram('/t/halt', `function stop(): void; ${program('stop();')}`, '@global::stop:\n  constant r0 0x1\n  halt\n')
+      .addProgram('/bin/hello', HELLO);
+    const run = await runKernel(disk, ['run /t/bounds', 'run /t/null', 'run /t/halt', 'run /bin/hello']);
+    expect(run.output).toMatch(/process: fault at 0x[0-9a-f]+: index out of bounds/);
+    expect(run.output).toMatch(/process: fault at 0x[0-9a-f]+: null pointer/);
+    expect(run.output).toMatch(/process: fault at 0x[0-9a-f]+: privileged instruction/);
+    expect(run.output).not.toContain('unreachable');
+    expect(run.output).toContain('hello from user');
+    expect(run.result).toBe(0);
+  });
+
+  test('a process may exit at any point while the shell waits for it', async () => {
+    // Interrupt the kernel `steps` instructions after it first enables
+    // interrupts, so that the process runs to completion at that point.
+    const ENABLE = [0x05010000, 0x0, 0x05020000, 0x1, 0x03010200];
+    const disk = baseDisk().addProgram('/bin/nop', 'function main(): byte { return 0; }');
+    for (let steps = 0; steps <= 60; steps++) {
+      let address = 0;
+      const run = await runKernel(disk, ['run /bin/nop', 'pwd'], undefined, {
+        setup: (vm, kernel) => {
+          const offset = kernel.findIndex((_, i) => ENABLE.every((word, j) => kernel[i + j] === word));
+          expect(offset).toBeGreaterThanOrEqual(0);
+          address = VM.PROGRAM_ADDR + offset + ENABLE.length;
+          vm.addBreakpoint({ address, type: 'execute' });
+        },
+        onBreak: (vm) => {
+          vm.removeBreakpoint(address);
+          if (steps > 0) {
+            vm.step(steps);
+          }
+          vm.interrupt(0x2);
+        },
+      });
+      expect([steps, run.result]).toEqual([steps, 0]);
+    }
+  });
+
+  test('other processes run while one waits for input', async () => {
+    const disk = baseDisk()
+      .addProgram('/bin/ticker', `
+function main(): byte {
+  for (var i = 0; i < 5; i = i + 1) {
+    lib::print("tick ");
+    lib::yield();
+  }
+  lib::print("ticked\\n");
+  while (true) {}
+  return 0;
+}
+`)
+      .addProgram('/bin/reader', `
+function main(): byte {
+  lib::spawn("/bin/ticker", "");
+  var buffer: byte[4];
+  var n = <byte>lib::input(buffer);
+  lib::print("read ");
+  lib::print(buffer[0:n]);
+  lib::print("\\n");
+  return 0;
+}
+`);
+    const run = await runKernel(disk, [], undefined, {
+      input: (output) => new CuedInputPeripheral(output, [
+        ['$ ', 'run /bin/reader'],
+        ['ticked', 'typed'],
+        ['read ', 'exit'],
+      ]),
+    });
+    // Input longer than the buffer is truncated.
+    expect(run.output).toContain('read type\n');
+    expect(run.result).toBe(0);
+  });
+
+  test('several processes can wait for input, and a killed one does not lose it', async () => {
+    const reader = `
+function read(name: string): void {
+  var buffer: byte[16];
+  lib::print(name);
+  var n = <byte>lib::input(buffer);
+  lib::print(name);
+  lib::print(buffer[0:n]);
+  lib::print("\\n");
+}
+`;
+    const disk = baseDisk()
+      .addProgram('/bin/child', reader + 'function main(): byte { read("child:"); return 0; }')
+      .addProgram('/bin/both', reader + `
+function main(): byte {
+  lib::spawn("/bin/child", "");
+  read("parent:");
+  var t = clock::now();
+  while (clock::now() - t < 100) {}
+  return 0;
+}
+`)
+      .addProgram('/bin/orphan', `
+function main(): byte {
+  lib::spawn("/bin/child", "");
+  var t = clock::now();
+  while (clock::now() - t < 100) {}
+  lib::print("leaving\\n");
+  return 0;
+}
+`);
+    const both = await runKernel(disk, ['run /bin/both', 'one', 'two']);
+    expect(both.output).toContain('parent:one\n');
+    expect(both.output).toContain('child:two\n');
+    expect(both.result).toBe(0);
+
+    // The shell gets the line that the killed child was waiting for.
+    const orphan = await runKernel(disk, [], undefined, {
+      input: (output) => new CuedInputPeripheral(output, [
+        ['$ ', 'run /bin/orphan'],
+        ['leaving\n\n$ ', 'pwd'],
+        ['$ /\n', 'exit'],
+      ]),
+    });
+    expect(orphan.output).toContain('$ /\n');
+    expect(orphan.result).toBe(0);
+  });
+
+  test('an open file cannot be opened for writing, nor reopened while written', async () => {
+    const disk = baseDisk().addProgram('/bin/twice', PRELUDE + `
+function open(m: lib::mode): byte {
+  return <byte>lib::open("/data/w.txt", m);
+}
+function main(): byte {
+  var w = open(lib::mode::WRITE);
+  check(w != -1, "writer");
+  check(open(lib::mode::WRITE) == -1, "second-writer");
+  check(open(lib::mode::APPEND) == -1, "second-appender");
+  check(open(lib::mode::READ) == -1, "reader-during-write");
+  lib::write(<lib::handle>w, "data");
+  lib::close(<lib::handle>w);
+
+  var r1 = open(lib::mode::READ);
+  var r2 = open(lib::mode::READ);
+  check(r1 != -1 && r2 != -1, "two-readers");
+  check(open(lib::mode::APPEND) == -1, "append-during-read");
+  lib::close(<lib::handle>r1);
+  lib::close(<lib::handle>r2);
+  w = open(lib::mode::APPEND);
+  check(w != -1, "append-after-close");
+
+  check(<byte>lib::create("/..") == -1, "create-dotdot");
+  check(<byte>lib::create("/data/.") == -1, "create-dot");
+  check(<byte>lib::open("..", lib::mode::WRITE) == -1, "open-dotdot");
+
+  var bad = std::slice<byte> { pointer = <unsafe * byte>0x50000, length = 1, capacity = 1 };
+  check(!std::console::print(<unsafe byte[]>bad), "print-error");
+  check(std::console::print("ok\\n"), "print-ok");
+  return 0;
+}
+`);
+    const run = await runKernel(disk, ['run /bin/twice', 'cat /data/w.txt']);
+    expectAllPass(run.output, [
+      'writer', 'second-writer', 'second-appender', 'reader-during-write', 'two-readers', 'append-during-read',
+      'append-after-close', 'create-dotdot', 'create-dot', 'open-dotdot', 'print-error', 'print-ok',
+    ]);
+    expect(run.output).toContain('$ data\n');
+  });
+
+  test('shell ignores extra spaces', async () => {
+    const disk = baseDisk().addProgram('/bin/args', 'function main(args: string): byte { lib::print("["); lib::print(args); lib::print("]"); return 0; }');
+    const run = await runKernel(disk, ['  cat   /data/f.txt  ', '   ', ' pwd', 'run  /bin/args  a  b ', 'run /bin/args ']);
+    expect(run.output).toContain('$ file contents');
+    expect(run.output).toContain('$ $ /\n');
+    expect(run.output).toContain('[a  b]');
+    expect(run.output).toContain('[]');
   });
 });

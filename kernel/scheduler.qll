@@ -5,6 +5,12 @@ namespace kernel {
       state: interrupts::state;
       table: * memory::table;
       next: * task;
+
+      // Set while the task is blocked reading console input. `input_data` is
+      // the physical address to read into.
+      waiting_for_input: bool;
+      input_data: * byte;
+      input_length: byte;
     };
 
     global current_task: * task = null;
@@ -15,42 +21,74 @@ namespace kernel {
       memory::use_table(current_task->table);
     }
 
-    // This function will be called by the timer interrupt handler.
-    // Its argument will be a pointer to the current values of all registers.
+    // Block the current task until a line of console input arrives. The result
+    // is written to the task's saved r0. The caller must then schedule.
+    function block_on_input(data: * byte, length: byte): void {
+      current_task->waiting_for_input = true;
+      current_task->input_data = data;
+      current_task->input_length = length;
+      input::start();
+    }
+
+    // If console input has arrived, give it to the longest-lived task waiting
+    // for it, and unblock that task. If no task is waiting, leave the input for
+    // the next reader.
+    function _finish_input(): void {
+      if (!input::ready()) {
+        return;
+      }
+      var reader: * task = null;
+      var waiting: byte = 0;
+      for (var t = tasks; !!t; t = t->next) {
+        if (t->waiting_for_input) {
+          reader = t;
+          waiting = waiting + 1;
+        }
+      }
+      if (!reader) {
+        return;
+      }
+      reader->state.registers[0] = input::take(reader->input_data, reader->input_length);
+      reader->waiting_for_input = false;
+      if (waiting > 1) {
+        input::start();
+      }
+    }
+
+    // Choose the next task to run: the first runnable user task after `from`,
+    // looping around and considering `from` itself last. If every user task is
+    // blocked (or there are none), the kernel task runs.
+    function _next_task(from: * task): * task {
+      var kernel_task: * task = null;
+      var t = from;
+      while (true) {
+        t = t->next;
+        if (!t) {
+          t = tasks;
+        }
+        if (t->id == 0) {
+          kernel_task = t;
+        } else if (!t->waiting_for_input) {
+          return t;
+        }
+        if (t == from) {
+          break;
+        }
+      }
+      return kernel_task;
+    }
+
+    // Save the interrupted task's registers and switch to the next task.
     function _schedule_task(state: * interrupts::state): void {
       // Invalid state.
       if(!current_task || !tasks){
         panic("scheduler: no tasks!");
       }
 
-      // Already running the only task.
-      if(tasks == current_task && !current_task->next){
-        return;
-      }
-
-      // Save the current task"s state.
+      // Save before finishing input, which may set the current task's result.
       current_task->state = *state;
-
-      // Schedule the next task; loop around to the beginning.
-      // Skip task 0 (kernel) since it has no page table and can"t run with MMU.
-      current_task = current_task->next;
-      if(!current_task){
-        current_task = tasks;
-      }
-      // Skip kernel task (id 0 which has no page table)
-      if(current_task->id == 0){
-        current_task = current_task->next;
-        if(!current_task){
-          current_task = tasks;
-        }
-      }
-
-      // If we"re back to task 0, no user tasks left to run
-      if(current_task->id == 0){
-        return;
-      }
-
-      // Restore the next task"s state.
+      _finish_input();
+      current_task = _next_task(current_task);
       _restore_current_task();
     }
 
@@ -96,13 +134,13 @@ namespace kernel {
       delete task;
       log("scheduler: task removed");
 
-      // If we destroyed the current task, switch to the head of the task list.
+      // If we destroyed the current task, switch to another.
       if(destroyed_current_task){
         log("scheduler: destroyed current task");
         if(!tasks){
           panic("scheduler: no tasks after destroy");
         }
-        current_task = tasks;
+        current_task = _next_task(tasks);
         log("scheduler: restoring other task state");
         _restore_current_task();
       }
