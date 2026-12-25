@@ -12,7 +12,7 @@ PrimaryExpression
     / b:BoolLiteral {  return new BoolLiteralExpression(b).at(location(), text(), options); }
     / ArrayExpression
     / StructExpression
-    / "(" e:Expression ")" { return e; }
+    / "(" _ e:Expression _ ")" { return e; }
     / NullToken { return new NullExpression().at(location(), text(), options); }
     / VoidToken { return new VoidExpression().at(location(), text(), options); }
     / SizeofToken _ t:Type { return new SizeofExpression(t).at(location(), text(), options); }
@@ -88,7 +88,7 @@ UnaryOperator
 
 MultiplicativeExpression
     = e:PrefixExpression tail:(_ MultiplicativeOperator _ PrefixExpression)* {
-        return BinaryExpression.build(e, tail.map((t: any) => [ t[1], t[3] ])).at(location(), text(), options);
+        return BinaryExpression.build(e, tail.map((t: any) => [ t[1], t[3] ]), location(), text(), options);
     }
 
 MultiplicativeOperator
@@ -98,7 +98,7 @@ MultiplicativeOperator
 
 AdditiveExpression
     = e:MultiplicativeExpression tail:(_ AdditiveOperator _ MultiplicativeExpression)* {
-        return BinaryExpression.build(e, tail.map((t: any) => [ t[1], t[3] ])).at(location(), text(), options);
+        return BinaryExpression.build(e, tail.map((t: any) => [ t[1], t[3] ]), location(), text(), options);
     }
 
 AdditiveOperator
@@ -107,7 +107,7 @@ AdditiveOperator
 
 ShiftExpression
     = e:AdditiveExpression tail:(_ ShiftOperator _ AdditiveExpression)* {
-        return BinaryExpression.build(e, tail.map((t: any) => [ t[1], t[3] ])).at(location(), text(), options);
+        return BinaryExpression.build(e, tail.map((t: any) => [ t[1], t[3] ]), location(), text(), options);
     }
 
 ShiftOperator
@@ -116,7 +116,7 @@ ShiftOperator
 
 RelationalExpression
     = e:ShiftExpression tail:(_ RelationalOperator _ ShiftExpression)? {
-        return BinaryExpression.build(e, tail ? [ [tail[1], tail[3]] ] : []).at(location(), text(), options);
+        return BinaryExpression.build(e, tail ? [ [tail[1], tail[3]] ] : [], location(), text(), options);
     }
 
 RelationalOperator
@@ -127,7 +127,7 @@ RelationalOperator
 
 EqualityExpression
     = e:RelationalExpression tail:(_ EqualityOperator _ RelationalExpression)? {
-        return BinaryExpression.build(e, tail ? [ [tail[1], tail[3]] ] : []).at(location(), text(), options);
+        return BinaryExpression.build(e, tail ? [ [tail[1], tail[3]] ] : [], location(), text(), options);
     }
 
 EqualityOperator
@@ -136,7 +136,7 @@ EqualityOperator
 
 BitwiseExpression
     = e:EqualityExpression tail:(_ BitwiseOperator _ EqualityExpression)* {
-        return BinaryExpression.build(e, tail.map((t: any) => [ t[1], t[3] ])).at(location(), text(), options);
+        return BinaryExpression.build(e, tail.map((t: any) => [ t[1], t[3] ]), location(), text(), options);
     }
 
 BitwiseOperator
@@ -146,17 +146,17 @@ BitwiseOperator
 // `&&` binds more tightly than `||`.
 LogicalAndExpression
     = e:BitwiseExpression tail:(_ "&&" _ BitwiseExpression)* {
-        return BinaryExpression.build(e, tail.map((t: any) => [t[1], t[3]])).at(location(), text(), options);
+        return BinaryExpression.build(e, tail.map((t: any) => [t[1], t[3]]), location(), text(), options);
     }
 
 LogicalExpression
     = e:LogicalAndExpression tail:(_ "||" _ LogicalAndExpression)* {
-        return BinaryExpression.build(e, tail.map((t: any) => [t[1], t[3]])).at(location(), text(), options);
+        return BinaryExpression.build(e, tail.map((t: any) => [t[1], t[3]]), location(), text(), options);
     }
 
 ConditionalExpression
     = condition:LogicalExpression tail:(_ "?" _ Expression _ ":" _ Expression)* {
-        return ConditionalExpression.build(condition, tail.map((t: any) => [ t[3], t[7] ])).at(location(), text(), options);
+        return ConditionalExpression.build(condition, tail.map((t: any) => [ t[3], t[7] ]), location(), text(), options);
     }
 
 CharExpression

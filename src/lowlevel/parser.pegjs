@@ -24,7 +24,7 @@ NamespaceDeclaration
     }
 
 UsingDeclaration
-    = UsingToken _ id:QualifiedIdentifier ";" {
+    = UsingToken _ id:QualifiedIdentifier _ ";" {
         return new UsingDeclaration(id).at(location(), text(), options);
     }
 

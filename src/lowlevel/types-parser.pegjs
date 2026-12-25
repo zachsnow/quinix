@@ -15,11 +15,16 @@ PrimaryType
     / "(" _ t:Type _ ")" { return t; }
 
 PostfixType
-    = t:PrimaryType _ "<" _ ts:TypeList _ ">" {
-        return new TemplateInstantiationType(t, ts).at(location(), text(), options);
+    = t:TemplateInstantiation tail:(PostfixTypeSuffix*) {
+        return SuffixType.build(t, tail);
     }
     / t:PrimaryType tail:(PostfixTypeSuffix*) {
         return SuffixType.build(t, tail).at(location(), text(), options);
+    }
+
+TemplateInstantiation
+    = t:PrimaryType _ "<" _ ts:TypeList _ ">" {
+        return new TemplateInstantiationType(t, ts).at(location(), text(), options);
     }
 
 PostfixTypeSuffix
@@ -36,8 +41,8 @@ ElementType
     = tags:TagList? type:ElementPrefixType { return type.tag(tags); }
 
 ElementPostfixType
-    = t:PrimaryType _ "<" _ ts:TypeList _ ">" {
-        return new TemplateInstantiationType(t, ts).at(location(), text(), options);
+    = t:TemplateInstantiation tail:(ElementPostfixTypeSuffix*) {
+        return SuffixType.build(t, tail);
     }
     / t:PrimaryType tail:(ElementPostfixTypeSuffix*) {
         return SuffixType.build(t, tail).at(location(), text(), options);
@@ -57,7 +62,7 @@ PrefixType
     / PostfixType
 
 StructType
-    = "struct" _ "{" _ sml:MemberTypeList? _ "}" { return new StructType(sml).at(location(), text(), options); }
+    = "struct" _ "{" _ sml:MemberTypeList? _ "}" { return new StructType(sml || []).at(location(), text(), options); }
 
 MemberTypeList
     = ti:TypedIdentifier _ ";" tis:(_ TypedIdentifier _ ";" _)* (_ ";")? { return [ti, ...tis.map((ti: any) => ti[1])]; }

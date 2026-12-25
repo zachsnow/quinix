@@ -2,12 +2,13 @@ import { ConstantDirective, ImmediateConstant, InstructionDirective, LabelDirect
 import { Immediate } from '@/lib/types';
 import { Instruction, Operation, Register } from '@/vm/instructions';
 import { InternalError } from '@/lib/util';
+import type { IFileRange, IParseOptions } from '@/lib/util';
 import { Compiler } from './compiler';
 import { TypeTable } from './tables';
 import { KindChecker, TypeChecker } from './typechecker';
-import { ArrayType, PointerType, SliceType, Type } from './types';
+import { ArrayType, FunctionType, PointerType, SliceType, Type } from './types';
 import { Expression } from './expressions-base';
-import { floatToInt } from './expressions-primary';
+import { floatToInt, NullExpression } from './expressions-primary';
 
 ///////////////////////////////////////////////////////////////////////
 // Cast, binary, unary, and conditional expressions.
@@ -60,12 +61,12 @@ class CastExpression extends Expression {
       return this.type;
     }
 
-    // We can safely cast between integral and float types.
-    if (this.type.isFloat && type.integral) {
+    // We can safely cast between integer and float types.
+    if (this.type.isFloat && type.isInteger) {
       this.floatConversion = 'itof';
       return this.type;
     }
-    if (this.type.integral && type.isFloat) {
+    if (this.type.isInteger && type.isFloat) {
       this.floatConversion = 'ftoi';
       return this.type;
     }
@@ -129,6 +130,15 @@ class CastExpression extends Expression {
     return r;
   }
 
+  public makeStatic(): boolean {
+    // An array cast from an address lives wherever that address points.
+    return this.expression.concreteType.integral || this.expression.makeStatic();
+  }
+
+  public escapeReferences(): boolean {
+    return this.expression.escape(this.type);
+  }
+
   public toString() {
     return `<${this.type}>(${this.expression})`;
   }
@@ -177,11 +187,22 @@ class BinaryExpression extends Expression {
     ).at(this.location);
   }
 
+  public get isNumericLiteral(): boolean {
+    return BinaryExpression.arithmeticOperators.includes(this.operator) &&
+      this.left.isNumericLiteral && this.right.isNumericLiteral;
+  }
+
+  private static readonly arithmeticOperators: BinaryOperator[] = ['+', '-', '*', '/', '%', '|', '&', '<<', '>>'];
+
   protected check(context: TypeChecker, contextual?: Type): Type {
     let tLeft: Type;
     let tRight: Type;
 
-    if (this.left.isNumericLiteral) {
+    if (this.left instanceof NullExpression) {
+      // As below, but `null` can take on any pointer type.
+      tRight = this.right.typecheck(context, contextual);
+      tLeft = this.left.typecheck(context, tRight);
+    } else if (this.left.isNumericLiteral) {
       // Typecheck right first so the literal on the left gets peer context.
       tRight = this.right.typecheck(context, contextual);
       tLeft = this.left.typecheck(context, tRight.numeric ? tRight : contextual);
@@ -264,9 +285,9 @@ class BinaryExpression extends Expression {
 
       case '==':
       case '!=': {
-        // We can equate numerics (including floats) and pointers.
-        const leftOk = tLeft.numeric || tLeft.resolve() instanceof PointerType;
-        const rightOk = tRight.numeric || tRight.resolve() instanceof PointerType;
+        // We can equate numerics (including floats), pointers, and functions.
+        const leftOk = tLeft.numeric || tLeft.resolve() instanceof PointerType || tLeft.resolve() instanceof FunctionType;
+        const rightOk = tRight.numeric || tRight.resolve() instanceof PointerType || tRight.resolve() instanceof FunctionType;
         if (!leftOk) {
           this.error(context, `expected numeric or pointer type, actual ${tLeft}`);
         }
@@ -433,9 +454,9 @@ class BinaryExpression extends Expression {
     return `(${this.left}) ${this.operator} (${this.right})`;
   }
 
-  public static build(left: Expression, tail: [BinaryOperator, Expression][]): Expression {
+  public static build(left: Expression, tail: [BinaryOperator, Expression][], range?: IFileRange, text: string = '', options?: IParseOptions): Expression {
     return tail.reduce((left, [op, right]) => {
-      return new BinaryExpression(op, left, right);
+      return new BinaryExpression(op, left, right).at(range!, text, options);
     }, left);
   }
 }
@@ -500,7 +521,7 @@ class UnaryExpression extends Expression {
       }
       case '&': {
         // We can't take the address of void.
-        if (type.isConvertibleTo(Type.Void)) {
+        if (type.isVoid) {
           this.error(context, `expected non-void type, actual ${type}`);
         }
 
@@ -551,12 +572,12 @@ class UnaryExpression extends Expression {
         // This is actually a no-op.
         return this.expression.compile(compiler);
       case '-': {
-        // Compile as `0 - e`.
+        // Compile as `0 - e`; for floats use `-0.0 - e` so that negating `0.0` gives `-0.0`.
         const er = this.expression.compile(compiler);
         const zr = compiler.allocateRegister();
         const isFloat = this.expression.concreteType.isFloat;
         compiler.emit([
-          new ConstantDirective(zr, new ImmediateConstant(0)).comment(`${this}`),
+          new ConstantDirective(zr, new ImmediateConstant(isFloat ? floatToInt(-0) : 0)).comment(`${this}`),
           new InstructionDirective(Instruction.createOperation(isFloat ? Operation.FSUB : Operation.SUB, er, zr, er)),
         ]);
         compiler.deallocateRegister(zr);
@@ -666,7 +687,7 @@ class UnaryExpression extends Expression {
           throw new InternalError(`cannot assign length of fixed-size array`);
         }
 
-        if (exprType instanceof SliceType) {
+        if (SliceType.isSliceLike(exprType)) {
           // Slice layout: [pointer][length][capacity]
           // lr is the address of length (offset 1 from slice base)
           // Capacity is at offset 2, which is lr + 1
@@ -767,13 +788,19 @@ class ConditionalExpression extends Expression {
     return ifStatic && elseStatic;
   }
 
+  public escapeReferences(): boolean {
+    const ifEscapes = this.ifExpression.escapeReferences();
+    const elseEscapes = this.elseExpression.escapeReferences();
+    return ifEscapes && elseEscapes;
+  }
+
   public toString() {
     return `(${this.condition}) ? (${this.ifExpression}) : (${this.elseExpression})`;
   }
 
-  public static build(left: Expression, tail: [Expression, Expression][]) {
+  public static build(left: Expression, tail: [Expression, Expression][], range?: IFileRange, text: string = '', options?: IParseOptions) {
     return tail.reduce((left, [ifExpression, elseExpression]) => {
-      return new ConditionalExpression(left, ifExpression, elseExpression);
+      return new ConditionalExpression(left, ifExpression, elseExpression).at(range!, text, options);
     }, left);
   }
 }

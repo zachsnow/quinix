@@ -92,6 +92,8 @@ var s: byte[];
 // sizeof byte[] = 3
 ```
 
+A slice may be `null`, which is falsy and has length and capacity 0.
+
 The slice descriptor is separate from the data it references. The data may be on the stack, heap, or in static memory.
 
 ## Passing Semantics
@@ -303,6 +305,10 @@ var s: T[] = new T[n];        // allocate array, returns slice
 var s: T[] = new T[n] ... v;  // allocate and fill with value v
 ```
 
+When `T` is an alias for a fixed-size array type, `new T` also returns a slice. An array used to
+initialize `new T[n] = array` must have at least `n` elements; otherwise the program halts with
+`BOUNDS_ERROR` (or fails to compile, when `n` is constant).
+
 `new T[n]` returns a slice (not a pointer) because the runtime length `n` must be preserved.
 
 ### Deallocation
@@ -403,8 +409,12 @@ Constant string, array, and struct literals (those whose elements are all consta
 stored once in the binary's static data. Each time such a literal is evaluated, it is copied
 into the current stack frame, so modifying the copy does not affect later evaluations.
 
-The one exception is a constant literal returned directly as a slice: the returned slice
-references the shared static data rather than a copy.
+The exception is a constant literal that is converted to a slice whose value outlives the
+function: one that is returned (directly, through a cast, or within a struct), assigned to a
+global or through a pointer, or used to initialize a `new` value. Such a slice references the
+shared static data rather than a copy.
+
+The value in an array repeat literal such as `[f(); 3]` is evaluated once.
 
 ```qll
 function greeting(): byte[] {
@@ -417,8 +427,23 @@ function bad(x: byte): byte[] {
 }
 ```
 
-Returning a non-constant literal (such as `[x, 2, 3]`) or a local array as a slice is a compile
-error, since the slice would point into the returning function's stack frame.
+Returning a non-constant literal (such as `[x, 2, 3]`), a local array, or part of one (such as
+`a[:]`) as a slice is a compile error, since the slice would point into the returning function's stack frame.
+
+## Runtime Checks
+
+A failed runtime check puts an error code in `r0` and ends the program:
+
+| Code | Name | Meaning |
+|------|------|---------|
+| `0xe0000000` | `NULL_ERROR` | A null pointer was dereferenced |
+| `0xe0000001` | `BOUNDS_ERROR` | An index, slice bound or initializer length was out of bounds |
+| `0xe0000002` | `CAPACITY_ERROR` | A slice's length was set past its capacity |
+
+How the program ends depends on the target. By default it executes `halt`. With `--target user`
+it triggers interrupt `0x81` instead, so that a failing program doesn't stop the machine; the
+operating system must handle that interrupt and must not return from it. Where this document says
+that a program halts with one of these errors, a user program triggers the interrupt.
 
 ## Compiler Limits
 

@@ -160,6 +160,10 @@ class VarStatement extends Statement {
       }
     }
 
+    if (this.inferredType.isVoid) {
+      this.error(context, `expected non-void type, actual ${this.inferredType}`);
+    }
+
     // At this point we should have an inferred type or an error.
     //
     // Update the symbol table so subsequent statements in this block
@@ -263,6 +267,12 @@ class AssignmentStatement extends Statement {
     // Verify that the left side is indeed assignable.
     if (!this.assignable.assignable) {
       this.error(context, `expected ${this.assignable} to be assignable`);
+    }
+    else if (this.assignable.makeStatic()) {
+      // The destination may outlive this function, so constant literals that it
+      // will reference must too. References to local arrays are allowed, since the
+      // destination may equally well be reset before the function returns.
+      this.expression.escape(expectedType);
     }
 
     // Verify that the left hand side hasn't been tagged constant.
@@ -414,7 +424,8 @@ class IfStatement extends Statement {
   }
 
   public static build(condition: Expression, ifBlock: BlockStatement, elseIfTail: readonly [Expression, BlockStatement][], elseBlock?: BlockStatement) {
-    const elseTail = elseIfTail.reduce((elseBlock, [condition, ifBlock]) => {
+    // Nest from the last `else if` outward so that conditions are tested in source order.
+    const elseTail = elseIfTail.reduceRight((elseBlock, [condition, ifBlock]) => {
       return new BlockStatement([new IfStatement(condition, ifBlock, elseBlock)]);
     }, elseBlock);
 
@@ -587,13 +598,10 @@ class ReturnStatement extends Statement {
     if (!returnType.isAssignableTo(storage.type)) {
       this.error(context, `expected ${storage.type}, actual ${returnType}`);
     }
-    else if (this.expression && Type.isSliceConversion(returnType, storage.type) && returnType.resolve() instanceof ArrayType) {
-      // Returning an array as a slice: the array must outlive the function.
-      // Constant literals are placed in static storage; anything else in the
-      // frame would dangle.
-      if (!this.expression.makeStatic()) {
-        this.error(context, `returning ${this.expression} as ${storage.type} would reference temporary storage`);
-      }
+    else if (this.expression && !this.expression.escape(storage.type)) {
+      // Arrays referenced by returned slices must outlive the function. Constant
+      // literals are placed in static storage; anything else in the frame would dangle.
+      this.error(context, `returning ${this.expression} as ${storage.type} would reference temporary storage`);
     }
 
     this.returnType = storage.type;

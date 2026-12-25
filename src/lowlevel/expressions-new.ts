@@ -62,7 +62,7 @@ class NewExpression extends Expression {
       // This should have been constructed as a new array expression, but we couldn't
       // see that at parse time (e.g., `new T` where T is a type alias for an array).
       this.newArrayExpression = new NewArrayExpression(
-        this.type,
+        new SliceType(cType.index()).at(this.location),
         new IntLiteralExpression(cType.length),
         this.expression,
         this.ellipsis,
@@ -83,6 +83,10 @@ class NewExpression extends Expression {
 
       if (!this.type.isEqualTo(type)) {
         this.error(context, `expected ${this.type}, actual ${type}`);
+      }
+      else {
+        // Heap storage outlives this function.
+        this.expression.escape(this.type);
       }
     }
 
@@ -129,22 +133,20 @@ class NewExpression extends Expression {
     // Write to the destination.
     // Note: both emitStaticStore (for size > 1) and emitStaticCopy modify dr,
     // so we save and restore it to return the correct pointer.
+    const savedDr = compiler.allocateRegister();
     if (this.type.size > 1) {
-      const savedDr = compiler.allocateRegister();
       compiler.emitMove(savedDr, dr, 'save new pointer');
-      if (this.type.integral || isZero) {
-        compiler.emitStaticStore(dr, er, this.type.size, 'initialize integral new');
-      }
-      else {
-        compiler.emitStaticCopy(dr, er, this.type.size, 'initialize new');
-      }
-      compiler.emitMove(dr, savedDr);
-      compiler.deallocateRegister(savedDr);
+    }
+    if (this.type.integral || this.type.isFloat || isZero) {
+      compiler.emitStaticStore(dr, er, this.type.size, 'initialize new');
     }
     else {
-      // Size == 1: emitStaticStore doesn't modify dr.
-      compiler.emitStaticStore(dr, er, 1, 'initialize new');
+      compiler.emitStaticCopy(dr, er, this.type.size, 'initialize new');
     }
+    if (this.type.size > 1) {
+      compiler.emitMove(dr, savedDr);
+    }
+    compiler.deallocateRegister(savedDr);
 
     compiler.deallocateRegister(er);
 
@@ -235,6 +237,9 @@ class NewArrayExpression extends Expression {
         if (!type.isEqualTo(this.elementType)) {
           this.error(context, `new array initializer expected ${this.elementType}, actual ${type}`);
         }
+        else {
+          this.expression.escape(this.elementType);
+        }
       }
       else {
         // The initializer is copied element-wise, so it must be an array
@@ -245,6 +250,7 @@ class NewArrayExpression extends Expression {
           this.error(context, `new array initializer expected ${this.elementType}[N], actual ${type}`);
         }
         else {
+          this.expression.escapeReferences();
           const size = this.size.constant();
           if (size !== undefined && size > cInitType.length) {
             this.error(context, `new array initializer expected at least ${size} elements, actual ${cInitType.length}`);
@@ -266,6 +272,17 @@ class NewArrayExpression extends Expression {
 
     // Compute the count (number of elements).
     const cr = this.size.compile(compiler); // Count.
+
+    // The initializer must provide every element.
+    const initializerType = this.expression?.concreteType;
+    if (!this.ellipsis && initializerType instanceof ArrayType && this.size.constant() === undefined) {
+      const lr = compiler.allocateRegister();
+      compiler.emit([
+        new ConstantDirective(lr, new ImmediateConstant(initializerType.length)).comment(`array length ${initializerType.length}`),
+      ]);
+      compiler.emitOrderCheck(cr, lr, 'new[]: size <= initializer length');
+      compiler.deallocateRegister(lr);
+    }
 
     // Compute heap allocation size: count * element_size (no length header).
     const sr = compiler.allocateRegister(); // Storage size in words.
@@ -347,11 +364,15 @@ class NewArrayExpression extends Expression {
 
     // Ellipsis means we are using the value represented by `er` multiple times.
     if (this.ellipsis || isZero) {
-      if (this.elementType.integral || isZero) {
+      if (this.elementType.integral || this.elementType.isFloat || isZero) {
         compiler.emitDynamicStore(hr, er, sizeReg, 'new[]: zero initialize');
       }
       else {
-        this.compileStructuralEllipsis(compiler, hr, er, cr);
+        // `cr` is still needed for the slice's length.
+        const countR = compiler.allocateRegister();
+        compiler.emitMove(countR, cr);
+        compiler.emitRepeatedCopy(hr, er, this.elementType.size, countR, 'structural ellipsis');
+        compiler.deallocateRegister(countR);
       }
       compiler.deallocateRegister(er);
     }
@@ -385,47 +406,6 @@ class NewArrayExpression extends Expression {
     // Return the address of the slice descriptor.
     compiler.emitIdentifier(sliceId, 'local', sliceR, false);
     return sliceR;
-  }
-
-  private compileStructuralEllipsis(compiler: Compiler, dr: Register, er: Register, cr: Register): void {
-    if (!this.elementType) {
-      throw new InternalError(`${this} has not been typechecked`);
-    }
-
-    const loopRef = compiler.generateReference('new_ellipsis');
-
-    const loopR = compiler.allocateRegister();
-    const di = compiler.allocateRegister(); // The index within the destination.
-    const si = compiler.allocateRegister(); // Copy of source pointer (reset each iteration).
-    const ci = compiler.allocateRegister(); // Counts the number of *elements* that have been written.
-    const tr = compiler.allocateRegister();
-
-    compiler.emit([
-      new ConstantDirective(loopR, new ReferenceConstant(loopRef)),
-      new ConstantDirective(ci, new ImmediateConstant(0)).comment('initialize counter'),
-      new InstructionDirective(Instruction.createOperation(Operation.MOV, di, dr)).comment('new[]: destination[0]'),
-      new LabelDirective(loopRef),
-      // Reset source pointer each iteration (emitStaticCopy advances it).
-      new InstructionDirective(Instruction.createOperation(Operation.MOV, si, er)).comment('reset source pointer'),
-    ]);
-
-    // Copy from si to di. Both are advanced by emitStaticCopy.
-    compiler.emitStaticCopy(di, si, this.elementType.size, 'structural ellipsis');
-    // di is now advanced to next element position (no need to increment separately).
-
-    compiler.emitIncrement(ci, 1, 'increment counter');
-    // EQ(ci, cr) returns 1 when ci == cr (done), 0 when ci != cr (continue)
-    // JZ jumps when condition is zero, so it jumps when ci != cr (continue looping)
-    compiler.emit([
-      new InstructionDirective(Instruction.createOperation(Operation.EQ, tr, ci, cr)).comment('check for end of element loop'),
-      new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, tr, loopR)),
-    ]);
-
-    compiler.deallocateRegister(loopR);
-    compiler.deallocateRegister(di);
-    compiler.deallocateRegister(si);
-    compiler.deallocateRegister(ci);
-    compiler.deallocateRegister(tr);
   }
 
   public toString() {

@@ -145,10 +145,19 @@ abstract class Type extends Syntax {
    * @returns { offset: number } if testable, null otherwise
    */
   public booleanTest(): { offset: number } | null {
-    if (this.integral) {
+    if (this.integral && !this.isVoid) {
       return { offset: 0 };
     }
     return null;
+  }
+
+  /**
+   * Whether this type is (an alias for) `void`.
+   */
+  public get isVoid(): boolean {
+    // NOTE: don't use `isConvertibleTo`, because it binds type variables.
+    const type = this.evaluate();
+    return type !== this && type.isVoid;
   }
 
   /**
@@ -174,7 +183,7 @@ abstract class Type extends Syntax {
    * caller-provided destination pointer (multi-word, non-void values).
    */
   public get returnsByPointer(): boolean {
-    return !this.integral && !this.isFloat && !this.isConvertibleTo(Type.Void);
+    return !this.integral && !this.isFloat && !this.isVoid;
   }
 
   /**
@@ -315,6 +324,10 @@ class BuiltinType extends Type {
   public get err(): boolean {
     return this.builtin === '<error>';
   }
+
+  public get isVoid(): boolean {
+    return this.builtin === 'void';
+  }
 }
 
 type Instantiator = (context: TypeChecker, kindchecker: KindChecker, type: Type, bindings: TypeTable, source: Source) => void;
@@ -357,6 +370,9 @@ class VariableType extends Type {
   }
 
   public get size(): number {
+    if (this.binding) {
+      return this.binding.size;
+    }
     throw new InternalError(`unable to get size of type variable`);
   }
 
@@ -440,6 +456,17 @@ class TemplateType extends Type {
     return instantiatedType.isUnifiableWith(type, nominal);
   }
 
+  /**
+   * Returns the identifier of the instantiation of the template with the given
+   * identifier and type arguments.
+   *
+   * @param identifier the template's identifier.
+   * @param typeArgs the type arguments, in order.
+   */
+  public static mangle(identifier: string, typeArgs: readonly Type[]): string {
+    return `${identifier}<${typeArgs.map((typeArg) => typeArg.toQualifiedString()).join(', ')}>`;
+  }
+
   public extendInstantiators(instantiator: Instantiator): TemplateType {
     return new TemplateType(
       this.typeVariables,
@@ -454,8 +481,10 @@ class TemplateType extends Type {
    * @param context the context in which this template type is being instantiated.
    * @param typeArgs the type arguments with which to instantiate this template type.
    * @param location the location of the instantiation.
+   * @param onInstantiate called with the instantiated type before it is checked,
+   * so that recursive references to it can be resolved.
    */
-  public instantiate(context: TypeChecker, kindchecker: KindChecker, typeArgs: readonly Type[], location?: Location): Type {
+  public instantiate(context: TypeChecker, kindchecker: KindChecker, typeArgs: readonly Type[], location?: Location, onInstantiate?: (type: Type) => void): Type {
     // Check that we passed the right number of arguments.
     if (this.typeVariables.length !== typeArgs.length) {
       this.error(context, `expected ${this.typeVariables.length} type arguments, actual ${typeArgs.join(', ')}`);
@@ -471,6 +500,7 @@ class TemplateType extends Type {
     // Substitute the type with the mapping, removing type variables.
     // Now it will be unifiable etc.
     const iType = this.type.substitute(typeTable);
+    onInstantiate?.(iType);
 
     // Extend the source with this instantiation, so that we can
     // both render nice errors that trace the instantiation, and
@@ -542,6 +572,13 @@ class TemplateType extends Type {
 class TemplateInstantiationType extends Type {
   private instantiatedType!: Type;
 
+  /**
+   * The instantiations that we are currently in the process of checking.
+   */
+  private static readonly instantiating: Map<string, Type> = new Map();
+
+  private isRechecking: boolean = false;
+
   public constructor(
     public readonly type: Type,
     public readonly typeArguments: readonly Type[],
@@ -564,7 +601,12 @@ class TemplateInstantiationType extends Type {
 
   public kindcheck(context: TypeChecker, kindchecker: KindChecker) {
     if (this.instantiatedType !== undefined) {
-      this.instantiatedType.kindcheck(context, kindchecker);
+      // The instantiated type may refer back to this one.
+      if (!this.isRechecking) {
+        this.isRechecking = true;
+        this.instantiatedType.kindcheck(context, kindchecker);
+        this.isRechecking = false;
+      }
       return;
     }
 
@@ -580,13 +622,28 @@ class TemplateInstantiationType extends Type {
       return;
     }
 
+    // A recursive reference, e.g. to `list<T>` from within `list<T>`.
+    const key = this.toQualifiedString();
+    const instantiating = TemplateInstantiationType.instantiating.get(key);
+    if (instantiating) {
+      this.instantiatedType = instantiating;
+      return;
+    }
+
     const nestedContext = context.forSource(context.source.extend(
       this.toString(),
       `instantiating ${this}`,
       this.location,
     ));
 
-    this.instantiatedType = type.instantiate(nestedContext, kindchecker, this.typeArguments, this.location);
+    try {
+      this.instantiatedType = type.instantiate(nestedContext, kindchecker, this.typeArguments, this.location, (instantiatedType) => {
+        TemplateInstantiationType.instantiating.set(key, instantiatedType);
+      });
+    }
+    finally {
+      TemplateInstantiationType.instantiating.delete(key);
+    }
   }
 
   public isUnifiableWith(type: Type, nominal: boolean): boolean {
@@ -687,6 +744,14 @@ class DotType extends Type {
 
   public evaluate(): Type {
     return this.memberType.evaluate();
+  }
+
+  public resolve(): Type {
+    return this.memberType.resolve();
+  }
+
+  public get size(): number {
+    return this.memberType.size;
   }
 
   public toString() {
@@ -825,15 +890,18 @@ class IdentifierType extends Type {
     else if (declaration !== undefined) {
       // This is a type name.
 
+      // Invalid recursive reference. Break the cycle so that resolving the
+      // type (or computing its size) terminates.
+      if (kindchecker.isInvalid(declaration.qualifiedIdentifier)) {
+        this.error(context, `recursive type ${this}`);
+        this.qualifiedIdentifier = IdentifierType.ErrorIdentifier;
+        this.type = Type.Error;
+        return;
+      }
+
       // Save for later comparisons.
       this.qualifiedIdentifier = declaration.qualifiedIdentifier;
       this.type = declaration.type;
-
-      // Invalid recursive reference.
-      if (kindchecker.isInvalid(this.qualifiedIdentifier)) {
-        this.error(context, `recursive type ${this}`);
-        return;
-      }
 
       // Valid recursive reference; we're done.
       if (kindchecker.isRecursive(this.qualifiedIdentifier)) {
@@ -922,6 +990,11 @@ class IdentifierType extends Type {
   public resolve(): Type {
     // Resolve *all* identifier bindings to find underlying type.
     return this.type.resolve();
+  }
+
+  public get isVoid(): boolean {
+    // Unbound type parameters have no underlying type.
+    return this.type !== undefined && this.type.isVoid;
   }
 
   public get size(): number {
@@ -1161,6 +1234,11 @@ type Member = {
 }
 
 class StructType extends Type {
+  /**
+   * The pairs of struct types that we are currently in the process of unifying.
+   */
+  private static readonly unifying: [StructType, StructType][] = [];
+
   public constructor(public readonly members: readonly Member[]) {
     super();
   }
@@ -1178,7 +1256,7 @@ class StructType extends Type {
     // A struct type is valid if its members are valid.
     this.members.forEach((member) => {
       member.type.kindcheck(context, nestedKindchecker);
-      if (member.type.isConvertibleTo(Type.Void)) {
+      if (member.type.isVoid) {
         this.error(context, `invalid void struct member`);
       }
     });
@@ -1197,19 +1275,31 @@ class StructType extends Type {
     if (type instanceof StructType) {
       const structType = type;
 
+      if (this === structType) {
+        return true;
+      }
       if (this.members.length !== structType.members.length) {
         return false;
       }
 
-      const matches = this.members.map((member, i) => {
-        const otherMember = structType.members[i];
-        return (
-          member.identifier === otherMember.identifier &&
-          member.type.isUnifiableWith(otherMember.type, nominal)
-        );
-      });
+      // Recursive types are unifiable unless we find a reason that they aren't.
+      if (StructType.unifying.some(([a, b]) => a === this && b === structType)) {
+        return true;
+      }
 
-      return matches.indexOf(false) === -1;
+      StructType.unifying.push([this, structType]);
+      try {
+        return this.members.every((member, i) => {
+          const otherMember = structType.members[i];
+          return (
+            member.identifier === otherMember.identifier &&
+            member.type.isUnifiableWith(otherMember.type, nominal)
+          );
+        });
+      }
+      finally {
+        StructType.unifying.pop();
+      }
     }
 
     // Structs with the shape { pointer: * T; length: byte; capacity: byte; }

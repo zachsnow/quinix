@@ -25,14 +25,14 @@ Comment
   = ";" [^\r\n]* { return; }
 
 Constant
-  = "constant" __ r:DestinationRegister __ reference:Reference { return new ConstantDirective(r, new ReferenceConstant(reference)).at(location(), text(), options); }
+  = "constant" __ r:DestinationRegister __ reference:Reference { return new ConstantDirective(r, new ReferenceConstant(reference).at(location(), text(), options)).at(location(), text(), options); }
   / "constant" __ r:DestinationRegister __ number:Float { return new ConstantDirective(r, new ImmediateConstant(number)).at(location(), text(), options); }
   / "constant" __ r:DestinationRegister __ number:Number { return new ConstantDirective(r, new ImmediateConstant(number)).at(location(), text(), options); }
 
 Data
   = "data" __ reference:Reference __ numbers:NumberList { return new DataDirective(reference, new ImmediatesData(numbers)).at(location(), text(), options); }
   / "data" __ reference:Reference __ string:String { return new DataDirective(reference, new TextData(string)).at(location(), text(), options); }
-  / "data" __ reference:Reference __ id:Reference { return new DataDirective(reference, new ReferenceData(id)).at(location(), text(), options); }
+  / "data" __ reference:Reference __ id:Reference { return new DataDirective(reference, new ReferenceData(id).at(location(), text(), options)).at(location(), text(), options); }
 
 Label
   = reference:Reference ":" { return new LabelDirective(reference).at(location(), text(), options); }

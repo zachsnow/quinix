@@ -554,7 +554,8 @@ class AssemblyProgram {
     // Emit instructions.
     const instructions: Instruction[] = [];
     directives.forEach((directive) => {
-      instructions.push(...directive.assemble(assembler));
+      // NOTE: spreading into `push` overflows the stack for large data.
+      directive.assemble(assembler).forEach((instruction) => instructions.push(instruction));
     });
 
     // If we have errors, the program isn't actually valid.

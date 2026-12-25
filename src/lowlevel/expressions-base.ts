@@ -5,7 +5,7 @@ import { Syntax, writeOnce } from '@/lib/util';
 import { Compiler } from './compiler';
 import { TypeTable } from './tables';
 import { TypeChecker } from './typechecker';
-import { Type } from './types';
+import { ArrayType, Type } from './types';
 
 ///////////////////////////////////////////////////////////////////////
 // Expressions.
@@ -114,11 +114,45 @@ abstract class Expression extends Syntax {
   }
 
   /**
+   * Returns the words of the compile-time value of this multi-word expression
+   * (an array or struct literal), if there is one.
+   */
+  public constantWords(): number[] | undefined {
+    return;
+  }
+
+  /**
    * Requests that this expression's value live in static storage, because a
    * reference to it escapes (e.g. a literal returned as a slice). Returns
    * `false` if the expression is known to live in temporary (frame) storage.
    */
   public makeStatic(): boolean {
+    return true;
+  }
+
+  /**
+   * Requests that this expression's value, once converted to the given type,
+   * be usable after the current function returns: constant literals that it
+   * references through a slice are placed in static storage. Returns `false`
+   * if the value is known to reference temporary (frame) storage.
+   *
+   * @param type the type of the escaping value.
+   */
+  public escape(type: Type): boolean {
+    // We'll have already reported an error.
+    if (this.concreteType.err) {
+      return true;
+    }
+    if (this.concreteType instanceof ArrayType && Type.isSliceConversion(this.concreteType, type)) {
+      return this.makeStatic();
+    }
+    return this.escapeReferences();
+  }
+
+  /**
+   * Implements `escape` for the references within this expression's own value.
+   */
+  public escapeReferences(): boolean {
     return true;
   }
 }

@@ -407,4 +407,40 @@ describe('Error Recovery', () => {
     // Error message should contain useful info
     expect(result.errors[0]).toContain('unknown');
   });
+
+  test('invalid literals of erroneous types do not crash', () => {
+    return expectCompileError('unknown type identifier missing', `
+      function f(): byte { return missing { x = 1 }; }
+      function main(): byte { return f(); }
+    `);
+  });
+
+  test('self-referential aliases do not crash', () => {
+    return expectCompileError('recursive type a', `
+      type a = a;
+      function main(): byte { var x: a; return 0; }
+    `);
+  });
+
+  test('pointers are not numeric', () => {
+    return expectCompileError('expected convertible to * byte', `
+      function main(): byte { var p = <* byte>1.5f; return 0; }
+    `);
+  });
+
+  test('accepts CRLF line endings', () => {
+    expect(compileQLL('function main(): byte {\r\n  return 1; // one\r\n}\r\n').success).toBe(true);
+  });
+
+  test('errors in nested binary expressions are located', () => {
+    const program = LowLevelProgram.concat([LowLevelProgram.parse(`
+      function main(): byte {
+        var a: byte = 1;
+        return a && a == a && a == a;
+      }
+    `, 'test.qll')]);
+    const errors = program.typecheck().errors;
+    expect(errors.length).toBeGreaterThan(0);
+    errors.forEach((e) => expect(String(e.location)).toContain('test.qll(4)'));
+  });
 });

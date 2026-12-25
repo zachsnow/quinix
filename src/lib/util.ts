@@ -6,7 +6,7 @@ class InternalError extends Error {
 
 class SymbolTable<T> {
   private id: number = 0;
-  private symbols: { [key: string]: T } = {};
+  private symbols: Map<string, T> = new Map();
 
   public constructor(
     private readonly parent?: SymbolTable<T>,
@@ -44,7 +44,7 @@ class SymbolTable<T> {
    * @param qualifiedIdentifier the fully qualified identifier to get.
    */
   public get(identifier: string): { value: T, identity: string } {
-    const value = this.symbols[identifier];
+    const value = this.symbols.get(identifier);
     if (value !== undefined) {
       return {
         identity: this.identify(identifier),
@@ -66,10 +66,10 @@ class SymbolTable<T> {
    * @param value the value to set.
    */
   public set(identifier: string, value: T): string {
-    if (this.symbols[identifier] !== undefined) {
-      throw new InternalError(`identifier redefinition ${identifier}: ${this.symbols[identifier]}`);
+    if (this.symbols.get(identifier) !== undefined) {
+      throw new InternalError(`identifier redefinition ${identifier}: ${this.symbols.get(identifier)}`);
     }
-    this.symbols[identifier] = value;
+    this.symbols.set(identifier, value);
     return this.identify(identifier);
   }
 
@@ -79,7 +79,7 @@ class SymbolTable<T> {
    * @param identifier the identifier to check the presence of.
    */
   public hasOwn(identifier: string): boolean {
-    return this.symbols[identifier] !== undefined;
+    return this.symbols.get(identifier) !== undefined;
   }
 
   /**
@@ -88,7 +88,7 @@ class SymbolTable<T> {
    * @param qualifiedIdentifier the fully qualified identifier to check the presence of.
    */
   public has(qualifiedIdentifier: string): boolean {
-    const value = this.symbols[qualifiedIdentifier];
+    const value = this.symbols.get(qualifiedIdentifier);
     if (value !== undefined) {
       return true;
     }

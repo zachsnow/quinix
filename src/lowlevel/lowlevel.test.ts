@@ -2118,8 +2118,8 @@ describe('QLLC end-to-end', () => {
 
   test('return slice from function', () => {
     return expectRunToBe(20, `
+      global arr: byte[3] = [0; 3];
       function makeSlice(): byte[] {
-        var arr: byte[3];
         arr[0] = 10;
         arr[1] = 20;
         arr[2] = 30;

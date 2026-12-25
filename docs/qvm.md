@@ -20,7 +20,7 @@ The VM's physical memory is organized with reserved regions at low addresses:
 0x0080 - 0x00FF  Identity page table (only with `enableMmu`; max 31 pages)
 0x0100 - 0x01FF  Interrupt handler code
 0x0200 - 0x02FF  Peripheral table
-0x0300 - ...     Peripheral memory
+0x0300 - 0x0FFF  Peripheral memory
 0x1000 - ...     Program load address
 ```
 
@@ -153,6 +153,6 @@ The VM tracks execution statistics:
 ## Debugging
 
 The VM supports:
-- **Breakpoints** - Execute/read/write breakpoints on virtual addresses
+- **Breakpoints** - Execute/read/write breakpoints on virtual addresses (ignored without a debugger)
 - **Watchpoints** - Callbacks on physical address range access
 - **Debugger factory** - Pluggable interactive debugger support

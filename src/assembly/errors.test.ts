@@ -291,4 +291,13 @@ describe('QASM Syntax', () => {
     // Code (2 halts), then the string: length followed by codepoints.
     expect(w.slice(2, 9)).toEqual([6, 9, 13, 0, 10, 92, 39]);
   });
+
+  test('unknown references are located', () => {
+    const [messages, program] = parse('halt\nconstant r0 @missing\ndata @x @toString').assemble();
+    expect(program).toBeUndefined();
+    expect(messages.errors.map((e: any) => String(e.location))).toEqual([
+      expect.stringContaining('(2)'),
+      expect.stringContaining('(3)'),
+    ]);
+  });
 });

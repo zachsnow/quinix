@@ -17,11 +17,12 @@ import {
 } from '@/assembly/assembly';
 import { Instruction, Operation, Register } from '@/vm/instructions';
 import { Type, TypedIdentifier, TypedStorage, FunctionType, TemplateType, Storage, ArrayType, SliceType, SLICE_DESCRIPTOR_SIZE } from './types';
-import { Expression, StringLiteralExpression } from './expressions';
+import { constantInitializerWords, Expression } from './expressions';
 import { BlockStatement } from './statements';
 import { TypeChecker, KindChecker, Source } from './typechecker';
 import { Syntax } from '@/lib/util';
 import { Compiler, FunctionCompiler, InterruptCompiler, GlobalCompiler, StorageCompiler, RegisterExhaustionError } from './compiler';
+import type { CompilerOptions } from './compiler';
 import { parse } from './parser';
 import { TypeTable } from './tables';
 
@@ -292,81 +293,32 @@ class GlobalDeclaration extends BaseValueDeclaration {
 
     const reference = new Reference(this.qualifiedIdentifier);
 
-    // We can make a nice string in the assembly by special-casing string literals
-    // when the global is an array type (not a slice).
-    if (this.expression instanceof StringLiteralExpression) {
-      const cType = this.type.resolve();
-      // Only special-case for arrays; slices need the full compilation path.
-      if (cType instanceof ArrayType) {
-        // Fixed-size arrays don't have a length header (length is compile-time constant).
-        // Emit codepoints directly without using TextData (which adds a length prefix).
-        return [
-          new DataDirective(reference, new ImmediatesData([...this.expression.codePoints])),
-        ];
-      }
-      // For slices, fall through to normal compilation - reserve space for slice descriptor.
-    }
-
-    // We can skip some moves and stores by special-casing constant values.
-    const words = this.staticConstantWords();
-    if (words !== undefined) {
-      return [
-        new DataDirective(reference, new ImmediatesData(words)),
-      ];
-    }
-
-    // Reserve space for this global. Initialization happens in compileInit().
+    // Constant values are emitted directly; otherwise we reserve space for this
+    // global, and initialization happens in compileInit(). Note that `data`
+    // requires at least one word.
+    const words = constantInitializerWords(this.type, this.expression) ?? new Array(this.type.size).fill(0);
     return [
-      new DataDirective(reference, new ImmediatesData(new Array(this.type.size).fill(0))).comment(`global ${this.qualifiedIdentifier}`),
+      new DataDirective(reference, new ImmediatesData(words.length ? words : [0])).comment(`global ${this.qualifiedIdentifier}`),
     ];
-  }
-
-  /**
-   * Returns the words to emit for a global whose initializer is a constant,
-   * or `undefined` if it must be initialized at startup. A constant fills a
-   * single-word global; a zero constant (e.g. `null`) zero-fills a multi-word
-   * global such as a slice.
-   */
-  private staticConstantWords(): number[] | undefined {
-    const constant = this.expression?.constant();
-    if (constant === undefined) {
-      return undefined;
-    }
-    const size = this.type.size;
-    if (size === 1) {
-      return [constant];
-    }
-    if (constant === 0) {
-      return new Array(size).fill(0);
-    }
-    return undefined;
   }
 
   /**
    * Returns the initialization code for this global (runs at startup).
    */
-  private compileInitCompiler(): GlobalCompiler | null {
+  private compileInitCompiler(options?: CompilerOptions): GlobalCompiler | null {
     // Global pre-declarations don't need initialization.
     if (!this.expression) {
       return null;
     }
 
-    // String literals in arrays are handled statically in compileData().
-    if (this.expression instanceof StringLiteralExpression) {
-      const cType = this.type.resolve();
-      if (cType instanceof ArrayType) {
-        return null;
-      }
-    }
-
     // Constants are handled statically in compileData().
-    if (this.staticConstantWords() !== undefined) {
+    if (constantInitializerWords(this.type, this.expression) !== undefined) {
       return null;
     }
 
     // Otherwise, we need to compile initialization code.
     const reference = new Reference(this.qualifiedIdentifier);
-    const compiler = new GlobalCompiler(this.qualifiedIdentifier);
+    const compiler = new GlobalCompiler(this.qualifiedIdentifier, options);
     const sr = this.expression.compile(compiler);
     const dr = compiler.allocateRegister();
 
@@ -390,14 +342,14 @@ class GlobalDeclaration extends BaseValueDeclaration {
     return compiler;
   }
 
-  public compileInit(): Directive[] {
-    const compiler = this.compileInitCompilerLocated();
+  public compileInit(options?: CompilerOptions): Directive[] {
+    const compiler = this.compileInitCompilerLocated(options);
     return compiler ? compiler.compile() : [];
   }
 
-  private compileInitCompilerLocated(): GlobalCompiler | null {
+  private compileInitCompilerLocated(options?: CompilerOptions): GlobalCompiler | null {
     try {
-      return this.compileInitCompiler();
+      return this.compileInitCompiler(options);
     }
     catch (e) {
       if (e instanceof RegisterExhaustionError && !e.located) {
@@ -409,8 +361,8 @@ class GlobalDeclaration extends BaseValueDeclaration {
     }
   }
 
-  public compileInitSeparate(): { code: Directive[], data: Directive[] } {
-    const compiler = this.compileInitCompilerLocated();
+  public compileInitSeparate(options?: CompilerOptions): { code: Directive[], data: Directive[] } {
+    const compiler = this.compileInitCompilerLocated(options);
     if (!compiler) {
       return { code: [], data: [] };
     }
@@ -420,8 +372,8 @@ class GlobalDeclaration extends BaseValueDeclaration {
   /**
    * Compiles both data and initialization code for backwards compatibility.
    */
-  public compile(): Directive[] {
-    return [...this.compileData(), ...this.compileInit()];
+  public compile(options?: CompilerOptions): Directive[] {
+    return [...this.compileData(), ...this.compileInit(options)];
   }
 
   public toString() {
@@ -488,6 +440,12 @@ class FunctionDeclaration extends BaseValueDeclaration {
     if (duplicateParameters.length) {
       this.error(context, `duplicate parameters ${duplicateParameters.join(', ')}`);
     }
+
+    this.parameters.forEach((parameter) => {
+      if (parameter.type.isVoid) {
+        this.error(context, `expected non-void argument, actual ${parameter.type}`);
+      }
+    });
   }
 
   public typecheck(context: TypeChecker): void {
@@ -512,7 +470,7 @@ class FunctionDeclaration extends BaseValueDeclaration {
     this.block.typecheck(nestedContext);
 
     // All paths through a function must return.
-    const isVoid = this.returnType.isConvertibleTo(Type.Void);
+    const isVoid = this.returnType.isVoid;
     if (!isVoid && !this.block.returns()) {
       this.error(context, `non-void function missing return`);
     }
@@ -531,7 +489,7 @@ class FunctionDeclaration extends BaseValueDeclaration {
     this.references = nestedContext.references;
   }
 
-  public compile(): Directive[] {
+  public compile(options?: CompilerOptions): Directive[] {
     // No directives for pre-declarations.
     if (!this.block) {
       return [];
@@ -558,7 +516,7 @@ class FunctionDeclaration extends BaseValueDeclaration {
     }
 
     const compilerClass = this.interrupt ? InterruptCompiler : FunctionCompiler;
-    const compiler = new compilerClass(this.qualifiedIdentifier, parameters);
+    const compiler = new compilerClass(this.qualifiedIdentifier, parameters, options);
 
     // Compile the body.
     this.block.compile(compiler);
@@ -697,7 +655,7 @@ class TemplateFunctionDeclaration extends BaseValueDeclaration {
     // TODO: should we do this in instantiate()?
     type.kindcheck(context, new KindChecker().withTypeTable(kindchecker.typeTable));
     type.argumentTypes.forEach((argumentType) => {
-      if (argumentType.isConvertibleTo(Type.Void)) {
+      if (argumentType.isVoid) {
         this.error(context, `expected non-void argument, actual ${argumentType}`);
       }
     });
@@ -709,7 +667,7 @@ class TemplateFunctionDeclaration extends BaseValueDeclaration {
     }
 
     // If we have already checked this instantiation, we're done.
-    const identifier = `${this.identifier}<${type.toQualifiedString()}>`;
+    const identifier = TemplateType.mangle(this.identifier, this.typeVariables.map((tv) => typeTable.get(tv).value));
     const instantiation = this.instantiations.find((instantiation) => {
       return identifier === instantiation.identifier;
     });
@@ -747,10 +705,10 @@ class TemplateFunctionDeclaration extends BaseValueDeclaration {
     functionDeclaration.typecheck(context);
   }
 
-  public compile(): Directive[] {
+  public compile(options?: CompilerOptions): Directive[] {
     const directives: Directive[] = [];
     this.instantiations.forEach((instantiation) => {
-      directives.push(...instantiation.declaration.compile());
+      directives.push(...instantiation.declaration.compile(options));
     });
     return directives;
   }
@@ -776,34 +734,36 @@ class UsingDeclaration extends Declaration {
     super();
   }
 
+  /**
+   * Resolves the identifier to a fully qualified identifier. Returns `undefined`
+   * if there is no such namespace.
+   */
+  private resolve(): string | undefined {
+    // If already fully qualified, use as-is.
+    if (NamedDeclaration.isFullyQualified(this.identifier)) {
+      return this.identifier;
+    }
+
+    // Resolve relative identifiers by walking up the parent chain.
+    let ns = this.namespace;
+    while (ns) {
+      const candidate = `${ns.qualifiedIdentifier}::${this.identifier}`;
+      if (ns.root.getNamespaces(candidate).length > 0) {
+        return candidate;
+      }
+      ns = ns.namespace;
+    }
+    return;
+  }
+
   public kindcheck(context: TypeChecker): void {
     if (!this.namespace) {
       throw new InternalError('using outside of namespace');
     }
 
-    // If already fully qualified, use as-is.
-    if (NamedDeclaration.isFullyQualified(this.identifier)) {
-      this.resolvedIdentifier = this.identifier;
-    } else {
-      // Resolve relative identifiers by walking up the parent chain.
-      let ns: NamespaceDeclaration | undefined = this.namespace;
-      while (ns) {
-        const candidate = `${ns.qualifiedIdentifier}::${this.identifier}`;
-        if (ns.root.getNamespaces(candidate).length > 0) {
-          this.resolvedIdentifier = candidate;
-          break;
-        }
-        ns = ns.namespace;
-      }
-      if (!this.resolvedIdentifier) {
-        this.error(context, `unknown namespace identifier ${this.identifier}`);
-        return;
-      }
-    }
-
     // Make sure that this using refers to a real namespace.
-    const namespaces = this.namespace.root.getNamespaces(this.resolvedIdentifier);
-    if (namespaces.length === 0) {
+    const resolvedIdentifier = this.resolve();
+    if (!resolvedIdentifier || !this.namespace.root.getNamespaces(resolvedIdentifier).length) {
       this.error(context, `unknown namespace identifier ${this.identifier}`);
       return;
     }
@@ -820,7 +780,12 @@ class UsingDeclaration extends Declaration {
   public typecheck(context: TypeChecker) { }
 
   public get qualifiedIdentifier(): string {
-    return this.resolvedIdentifier || this.identifier;
+    // Declarations that are checked before this one may already depend on it,
+    // so resolve it on demand.
+    if (this.resolvedIdentifier === undefined) {
+      this.resolvedIdentifier = this.resolve();
+    }
+    return this.resolvedIdentifier ?? this.identifier;
   }
 
   public toString() {
@@ -1034,7 +999,7 @@ class NamespaceDeclaration extends NamedDeclaration {
     });
   }
 
-  public compile(): Directive[] {
+  public compile(options?: CompilerOptions): Directive[] {
     throw new InternalError(`namespace ${this.qualifiedIdentifier} cannot be compiled`);
   }
 
@@ -1207,8 +1172,9 @@ class LowLevelProgram {
    * until it has been typechecked.
    *
    * @param module the name of the module we're emitting.
+   * @param options how the program should be compiled; see `CompilerOptions`.
    */
-  public compile(module: string = 'out'): AssemblyProgram {
+  public compile(module: string = 'out', options: CompilerOptions = {}): AssemblyProgram {
     if (!this.typechecked) {
       throw new InternalError(`program has not been typechecked`);
     }
@@ -1232,10 +1198,10 @@ class LowLevelProgram {
     directives.push(new LabelDirective(compiler.generateReference('program')));
 
     // Emit @global::_init function for global initialization.
-    directives.push(...this.compileGlobalInit(globalDeclarations));
+    directives.push(...this.compileGlobalInit(globalDeclarations, options));
 
     functionDeclarations.forEach((declaration) => {
-      directives.push(...declaration.compile());
+      directives.push(...declaration.compile(options));
     });
 
     directives.push(new LabelDirective(compiler.generateReference('data')));
@@ -1253,7 +1219,7 @@ class LowLevelProgram {
    *
    * @param globalDeclarations the global declarations that need initialization.
    */
-  private compileGlobalInit(globalDeclarations: GlobalDeclaration[]): Directive[] {
+  private compileGlobalInit(globalDeclarations: GlobalDeclaration[], options: CompilerOptions): Directive[] {
     const directives: Directive[] = [];
 
     // Function label
@@ -1267,7 +1233,7 @@ class LowLevelProgram {
     const initCode: Directive[] = [];
     const initData: Directive[] = [];
     globalDeclarations.forEach((declaration) => {
-      const { code, data } = declaration.compileInitSeparate();
+      const { code, data } = declaration.compileInitSeparate(options);
       initCode.push(...code);
       initData.push(...data);
     });
