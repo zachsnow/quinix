@@ -14,4 +14,5 @@ namespace kernel::support {
   function syscall_trampoline(): void;
   function timer_trampoline(): void;
   function error_trampoline(): void;
+  function abort_trampoline(): void;
 }

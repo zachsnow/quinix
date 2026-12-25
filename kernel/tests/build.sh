@@ -39,5 +39,6 @@ build_program "hello-a.qll"
 build_program "hello-b.qll"
 build_program "hello.qll"
 build_program "echo.qll"
+build_program "simple.qll"
 
 echo "All test programs built."

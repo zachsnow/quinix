@@ -229,21 +229,11 @@ namespace kernel::memory {
   global mmu_base_address: * byte = null;
   global current_table: * table = null;
 
-  function disable(): void {
-    // Setting table to null disables translation.
-    use_table(null);
-    log("memory: disabled mmu");
-  }
-
   function use_table(t: * table): void {
     current_table = t;
     // Write the table address to the MMU peripheral.
     // This triggers the VM"s MMU to rebuild its page cache.
     *mmu_base_address = <unsafe byte>t;
-  }
-
-  function translate(t: * table, p: * byte): * byte {
-    return translate_range(t, p, 1, flags::PRESENT);
   }
 
   // Translate the virtual range [p, p + size) against the given table and

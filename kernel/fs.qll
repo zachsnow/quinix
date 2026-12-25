@@ -531,10 +531,10 @@ namespace kernel {
         // Start at root.
         var current_sector = sb.root_start;
 
-        // Skip leading slash.
+        // Skip leading slashes.
         var start: byte = 0;
-        if (path[0] == '/') {
-          start = 1;
+        while (start < len path && path[start] == '/') {
+          start = start + 1;
         }
 
         // If path is just "/" or empty after slash, return root.
@@ -629,6 +629,12 @@ namespace kernel {
           filename[unsafe i] = path[fname_start + i];
         }
         *filename_len = fname_len;
+
+        // "." and ".." are resolved by the shell and are not valid names.
+        var name = path[fname_start:len path];
+        if (std::str::equal(name, ".") || std::str::equal(name, "..")) {
+          return 0;
+        }
 
         // If no slash or slash at start, parent is root.
         if (last_slash == -1 || last_slash == 0) {
@@ -781,9 +787,17 @@ namespace kernel {
 
       // Whether a file at directory entry (sector, slot) is open.
       function _is_open(sector: byte, slot: byte): bool {
+        return _is_open_as(sector, slot, false);
+      }
+
+      // Whether a file at directory entry (sector, slot) is open; if
+      // `writers_only`, ignore handles opened with MODE_READ.
+      function _is_open_as(sector: byte, slot: byte, writers_only: bool): bool {
         for (var i: byte = 0; i < MAX_OPEN_FILES; i = i + 1) {
           if (open_files[i].in_use && open_files[i].dir_sector == sector && open_files[i].dir_slot == slot) {
-            return true;
+            if (!writers_only || open_files[i].mode != MODE_READ) {
+              return true;
+            }
           }
         }
         return false;
@@ -862,7 +876,9 @@ namespace kernel {
 
       // Open a file. Returns file slot index, or -1 on failure.
       // MODE_WRITE truncates an existing file; MODE_APPEND positions at the
-      // end; both create the file if it doesn't exist.
+      // end; both create the file if it doesn't exist. Each handle has its own
+      // copy of the file's size and position, so a file open for writing can't
+      // be opened again, and an open file can't be opened for writing.
       function file_open(path: string, mode: byte): byte {
         if (!initialized) {
           if (!init()) {
@@ -891,6 +907,11 @@ namespace kernel {
           return -1;
         }
 
+        if (dr.found && _is_open_as(dr.sector, dr.slot, mode == MODE_READ)) {
+          kernel::log("qfs: file is open");
+          return -1;
+        }
+
         if (mode == MODE_READ) {
           // File must exist.
           if (!dr.found) {
@@ -899,9 +920,6 @@ namespace kernel {
         } else if (dr.found && mode == MODE_WRITE) {
           // Truncate: free the data and update the entry immediately.
           if (entry.first_sector != 0 || entry.size != 0) {
-            if (_is_open(dr.sector, dr.slot)) {
-              return -1;
-            }
             fat_free(entry.first_sector);
             entry.first_sector = 0;
             entry.size = 0;
@@ -1088,7 +1106,8 @@ namespace kernel {
         return words_read;
       }
 
-      // Write bytes to a file. Returns number of bytes written.
+      // Write bytes to a file. Returns number of bytes written, or -1 if the
+      // file is not open for writing.
       function file_write(slot: byte, buffer: *byte, count: byte): byte {
         if (slot < 0 || slot >= MAX_OPEN_FILES) {
           return 0;
@@ -1097,7 +1116,7 @@ namespace kernel {
           return 0;
         }
         if (open_files[slot].mode == MODE_READ) {
-          return 0;
+          return -1;
         }
 
         var state = &open_files[slot];

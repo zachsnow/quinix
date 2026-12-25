@@ -79,45 +79,10 @@ namespace kernel {
       return _wait();
     }
 
-    // Read multiple sectors into buffer.
-    // Buffer must have capacity >= count * sector_size words.
-    function read_sectors(lba: byte, count: byte, buffer: *byte): bool {
-      base[unsafe OFFSET_LBA] = lba;
-      base[unsafe OFFSET_COUNT] = count;
-      base[unsafe OFFSET_BUFFER_PTR] = <unsafe byte>buffer;
-      _command(CMD_READ);
-      return _wait();
-    }
-
-    // Write multiple sectors from buffer.
-    // Buffer must have at least count * sector_size words.
-    function write_sectors(lba: byte, count: byte, buffer: *byte): bool {
-      base[unsafe OFFSET_LBA] = lba;
-      base[unsafe OFFSET_COUNT] = count;
-      base[unsafe OFFSET_BUFFER_PTR] = <unsafe byte>buffer;
-      _command(CMD_WRITE);
-      return _wait();
-    }
-
     // Flush pending writes to storage.
     function flush(): bool {
       _command(CMD_FLUSH);
       return _wait();
-    }
-
-    // Get total number of sectors on device.
-    function get_total_sectors(): byte {
-      return total_sectors;
-    }
-
-    // Get sector size in words.
-    function get_sector_size(): byte {
-      return sector_size;
-    }
-
-    // Get last error code.
-    function get_error(): byte {
-      return base[unsafe OFFSET_ERROR_CODE];
     }
   }
 }

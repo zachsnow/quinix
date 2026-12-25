@@ -38,6 +38,32 @@ namespace kernel {
       return "unknown";
     }
 
+    function _abort_reason_string(reason: abort_reason): byte[] {
+      if (reason == abort_reason::NULL_POINTER) {
+        return "null pointer";
+      }
+      if (reason == abort_reason::OUT_OF_BOUNDS) {
+        return "index out of bounds";
+      }
+      if (reason == abort_reason::CAPACITY) {
+        return "capacity exceeded";
+      }
+      return "unknown";
+    }
+
+    // Report `event` (e.g. "fault") at the interrupted instruction, and kill the
+    // current process. The interrupt then returns to a *different* task.
+    function _kill_current(event: byte[], reason: byte[]): void {
+      std::console::print("process: ");
+      std::console::print(event);
+      std::console::print(" at ");
+      print_hex(interrupts::state->ip);
+      std::console::print(": ");
+      std::console::print(reason);
+      std::console::print("\n");
+      destroy_process(current_process());
+    }
+
     // Error handler - called by trampoline which handles stack switching and INT return.
     .export function _error_interrupt(): void {
       var reason = *fault_reason::reason;
@@ -53,19 +79,13 @@ namespace kernel {
         panic("kernel: fault in kernel mode");
       }
 
-      std::console::print("process: fault at ");
-      print_hex(ip);
-      std::console::print(": ");
-      std::console::print(_fault_reason_string(reason));
-      std::console::print("\n");
+      _kill_current("fault", _fault_reason_string(reason));
+    }
 
-      // Kill the faulting process.
-      var process = current_process();
-      destroy_process(process);
-
-      // When we return from here, we'll be returning to
-      // a *different* task.
-      return;
+    // Abort handler - called by trampoline. A user program failed a runtime
+    // check; its r0 holds an `abort_reason`.
+    .export function _abort_interrupt(): void {
+      _kill_current("abort", _abort_reason_string(interrupts::state->registers[0]));
     }
 
     function create_process(binary: byte[], parent_id: byte, args: byte[], args_len: byte): byte {
@@ -159,6 +179,12 @@ namespace kernel {
         task = task,
         table = table,
       };
+      if (!process) {
+        log("process: failed to create process struct");
+        scheduler::destroy_task(task);
+        memory::destroy_table(table);
+        return 0;
+      }
 
       std::vector::add(&processes, process);
 
@@ -244,14 +270,15 @@ namespace kernel {
       return false;
     }
 
-    // Wait (with interrupts enabled) for a process to exit. Called from the
-    // kernel task.
+    // Wait for a process to exit. Called from the kernel task. Interrupts are
+    // enabled only while waiting: a process may exit during any interrupt, so
+    // the process list must not be read with interrupts enabled.
     function wait(pid: byte): void {
-      support::enable_interrupts();
       while (exists(pid)) {
+        support::enable_interrupts();
         support::wait_for_interrupt();
+        support::disable_interrupts();
       }
-      support::disable_interrupts();
     }
 
     // Load an executable from QFS and create a process. The file must be
@@ -324,9 +351,10 @@ namespace kernel {
       log("process: initializing...");
 
 
-      // Register error handler.
-      // Use trampoline which switches to kernel stack before calling handler.
+      // Register error and abort handlers.
+      // Use trampolines which switch to kernel stack before calling handlers.
       support::interrupt(interrupts::ERROR, support::error_trampoline);
+      support::interrupt(interrupts::ABORT, support::abort_trampoline);
 
       log("process: initialized");
     }

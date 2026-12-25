@@ -89,18 +89,23 @@ namespace std {
   // Auto-resizing vectors.
   type vector<T> = T[];
   namespace vector {
-    function _increase_capacity<T>(vec: * vector<T>): void {
+    // Returns false, leaving `vec` unchanged, if allocation fails.
+    function _increase_capacity<T>(vec: * vector<T>): bool {
       var n = 2 * cap *vec;
       if (n == 0) {
         n = 4;
       }
       var v: T[] = new T[n];
+      if (cap v < n) {
+        return false;
+      }
       len v = len *vec;
       for (var i = 0; i < len v; i = i + 1) {
         v[i] = (*vec)[i];
       }
       delete *vec;
       *vec = v;
+      return true;
     }
 
     function create<T>(n: byte): vector<T> {
@@ -118,13 +123,17 @@ namespace std {
       return v;
     }
 
-    function add<T>(vec: * vector<T>, element: T): void {
+    // Returns false, leaving `vec` unchanged, if it can't grow.
+    function add<T>(vec: * vector<T>, element: T): bool {
       if (len *vec == cap *vec) {
-        _increase_capacity(vec);
+        if (!_increase_capacity(vec)) {
+          return false;
+        }
       }
       var i = len *vec;
       len *vec = i + 1;
       (*vec)[i] = element;
+      return true;
     }
 
     function remove<T>(vec: * vector<T>, index: byte): void {
@@ -290,8 +299,12 @@ namespace std {
       return true;
     }
 
+    // Returns a newly allocated string, or an empty one if allocation fails.
     function concat(a: string, b: string): string {
       var result: string = new byte[len a + len b];
+      if (len result < len a + len b) {
+        return result;
+      }
       for (var i = 0; i < len a; i = i + 1) {
         result[i] = a[i];
       }
@@ -414,7 +427,7 @@ namespace std {
 
   function unsafe_copy<T>(destination: * T, source: * T, length: byte): void {
     for (var i = 0; i < length; i = i + 1) {
-      destination[i] = source[i];
+      destination[unsafe i] = source[unsafe i];
     }
   }
 }

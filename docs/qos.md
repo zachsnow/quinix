@@ -1,6 +1,7 @@
 # Quinix Operating System
 
-So far, we has... very little.
+QOS is a small preemptive operating system written in QLL. It runs isolated user processes,
+provides a file system ([QFS](./qfs.md)) and a syscall interface, and includes a simple shell.
 
 ## User Programs
 
@@ -83,6 +84,21 @@ When the kernel switches to a new process:
    `process: fault at ...` and kills the process. A fault while the kernel itself is running
    prints `kernel fault at ...` and panics.
 
+### Aborts
+
+When a QLL runtime check fails in a user program (for example, an out-of-bounds index), the
+compiled code triggers interrupt 0x81 with an error code in `r0`. The kernel prints
+`process: abort at ...` with the reason and kills the process.
+
+| `r0` | Reason |
+|------|--------|
+| 0xe0000000 | null pointer |
+| 0xe0000001 | index out of bounds |
+| 0xe0000002 | capacity exceeded |
+
+A `halt` instruction, which the compiler never emits for user programs outside the unreachable
+end of the entrypoint, stops the whole machine.
+
 ### Syscall Interface
 
 User programs communicate with the kernel via interrupt 0x80:
@@ -123,8 +139,11 @@ Notes:
 - **Handles.** Handle 0x1 is console output and 0x2 is console input; file handles start at
   0x10. File handles belong to the process that opened them: using another process's handle
   fails. Files a process leaves open are flushed and closed when it exits.
+- **Console input.** Reading handle 0x2 blocks the calling process until a line arrives; other
+  processes keep running. Characters beyond the length of the buffer are dropped.
 - **OPEN modes.** 0 = read; 1 = write (truncates an existing file); 2 = append. Write and append
-  create the file if it does not exist.
+  create the file if it does not exist. A file that is open for writing cannot be opened again, and
+  an open file cannot be opened for writing. `.` and `..` are not valid file names.
 - **DESTROY** deletes a file or an empty directory. It refuses non-empty directories, files that
   are open, and the root directory.
 - **SPAWN** loads the executable as a child of the caller and schedules it; the parent keeps
