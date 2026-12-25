@@ -23,6 +23,15 @@ bun install       # Install dependencies
 bun test          # Run test suite
 ```
 
+Generated parsers are not committed, so tests fail in a fresh clone until `./build.sh` has run. If `src/lowlevel/parser.ts` is missing, run `scripts/setup.sh` before anything else; it installs dependencies and builds everything. Cloud sessions have no display: use `--display-file` instead of an SDL window.
+
+## Conventions
+
+- Always build and run the tests after making a change.
+- Only add tests for critical code; do not aim for 100% coverage.
+- Use braces even for simple `if` branches.
+- Commit with a one-line message and no attribution trailers, once the build succeeds.
+
 ## CLI Tools
 
 All tools are in `bin/` and run via bun:

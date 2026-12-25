@@ -15,4 +15,5 @@ tsconfig.build.tsbuildinfo
 .worktrees/
 .test-tmp/
 image/dist/
-.claude/
+.claude/*
+!.claude/settings.json
