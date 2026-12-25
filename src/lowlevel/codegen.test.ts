@@ -11,7 +11,10 @@ import {
   compileQLL,
   compileQLLToBinary,
 } from '@test/helpers';
-import { Compiler } from './compiler';
+import { AssemblyProgram } from '@/assembly/assembly';
+import { VM } from '@/vm/vm';
+import { Compiler, USER_ABORT_INTERRUPT } from './compiler';
+import { LowLevelProgram } from './lowlevel';
 
 describe('Codegen: Literals', () => {
   test('integer literal: 0', () => expectExpr('0', 0));
@@ -1101,5 +1104,52 @@ describe('Codegen: Slice Boolean Context', () => {
         return 0;
       }
     `, withAlloc);
+  });
+});
+
+describe('Codegen: abort interrupt', () => {
+  // Maps a handler for the abort interrupt that halts with twice the error code.
+  const entrypoint = `
+    constant r62 0x1
+    constant r63 0xf000
+    constant r1 ${0x45 + USER_ABORT_INTERRUPT}
+    constant r2 @handler
+    store r1 r2
+    constant r1 0x44
+    constant r2 ${USER_ABORT_INTERRUPT}
+    store r1 r2
+    constant r0 @after_init
+    constant r1 @global::_init
+    jmp r1
+    @after_init:
+    constant r0 @after_main
+    constant r1 @global::main
+    jmp r1
+    @after_main:
+    halt
+    @handler:
+    add r0 r0 r0
+    halt
+  `;
+
+  const cases: [string, number, string][] = [
+    ['null pointer', Compiler.NULL_ERROR, 'function main(): byte { var p: *byte = null; return *p; }'],
+    ['array index', Compiler.BOUNDS_ERROR, 'function main(): byte { var a: byte[2]; var i = 5; return a[i]; }'],
+    ['slice index', Compiler.BOUNDS_ERROR, 'function main(): byte { var a: byte[2]; var s: byte[] = a[:]; return s[len s]; }'],
+    ['slice range', Compiler.BOUNDS_ERROR, 'function main(): byte { var a: byte[2]; var i = 5; var s: byte[] = a[0:i]; return 0; }'],
+    ['capacity', Compiler.CAPACITY_ERROR, 'function main(): byte { var a: byte[2]; var s: byte[] = a[:]; len s = 5; return 0; }'],
+    ['global initializer', Compiler.NULL_ERROR, 'global p: *byte = null; global x: byte = *p; function main(): byte { return x; }'],
+    ['generic function', Compiler.NULL_ERROR, 'function get<T>(p: *T): T { return *p; } function main(): byte { var p: *byte = null; return get<byte>(p); }'],
+  ];
+
+  test.each(cases)('%s', async (_, code, source) => {
+    const program = LowLevelProgram.parse(source, 'test.qll');
+    expect(program.typecheck().errors).toEqual([]);
+    const assembly = program.compile('test', { abortInterrupt: USER_ABORT_INTERRUPT });
+    expect(assembly.toString()).not.toMatch(/^\s*halt\b/m);
+
+    const [, binary] = AssemblyProgram.concat([AssemblyProgram.parse(entrypoint), assembly]).assemble();
+    const vm = new VM({ size: 0x10000, cycles: 10000 });
+    expect(await vm.run(binary!.encode())).toBe((code * 2) >>> 0);
   });
 });

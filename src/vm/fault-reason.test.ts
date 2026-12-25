@@ -2,8 +2,7 @@
  * Tests for fault reason codes written to interrupt table address 0x43.
  */
 
-import { AssemblyProgram } from '@/assembly/assembly';
-import { FaultReason, VM } from './vm';
+import { VM } from './vm';
 import { Instruction, Operation, Program, Register } from './instructions';
 import { runQASM } from '@test/helpers';
 
@@ -237,34 +236,5 @@ describe('Fault Reason', () => {
     `, { cycles: 300 });
 
     expect(result).toBe(INVALID_INSTRUCTION);
-  });
-
-  test("halt faults while address translation is active", async () => {
-    // Map a fault handler that halts with the reason, map all of memory, and
-    // enable the MMU by returning from an interrupt to a halt.
-    const program = AssemblyProgram.parse(`
-      constant r1 0x46          ; Fault handler entry.
-      constant r2 @handler
-      store r1 r2
-      constant r1 0x44          ; Highest interrupt.
-      constant r2 0x1
-      store r1 r2
-      constant r1 0x300         ; MMU.
-      constant r2 @table
-      store r1 r2
-      constant r1 0x42          ; Saved ip.
-      constant r2 @user
-      store r1 r2
-      int r0
-    @user:
-      halt
-    @handler:
-      constant r1 0x43
-      load r0 r1
-      halt
-      data @table 0x1 0x0 0x0 0x10000 0xf
-    `).assemble()[1]!;
-    const vm = new VM({ size: 0x10000, cycles: 100 });
-    await expect(vm.run(program.encode())).resolves.toBe(FaultReason.PRIVILEGED_INSTRUCTION);
   });
 });

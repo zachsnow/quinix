@@ -16,10 +16,6 @@ or *sources* of the operation.
 
 `halt`: halt execution
 
-> While addresses are being translated (the MMU is enabled and has a page table), `halt` faults
-> with `PRIVILEGED_INSTRUCTION` if a fault handler is mapped, so that a program running under an
-> operating system can't stop the machine.
-
 `int s`: trigger interrupt `s`
 
 `wait`: halt until the next interrupt is dispatched, then continue at the following instruction

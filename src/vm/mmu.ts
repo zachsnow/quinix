@@ -65,12 +65,6 @@ interface MMU {
   readonly isEnabled: boolean;
 
   /**
-   * Whether the MMU is enabled *and* has a page table, so that `translate`
-   * actually restricts accesses.
-   */
-  readonly isTranslating: boolean;
-
-  /**
    * Enable the MMU; subsequent calls to `translate` should translate the given
    * virtual address.
    */
@@ -108,7 +102,6 @@ interface MMU {
  */
 class IdentityMMU implements MMU {
   public isEnabled = false;
-  public readonly isTranslating = false;
   public enable() { this.isEnabled = true; }
   public disable() { this.isEnabled = false; }
 
@@ -168,7 +161,6 @@ class TwoLevelPageTablePeripheral extends Peripheral implements MMU {
   // MMU implementation.
   private enabled: boolean = false;
   public get isEnabled(): boolean { return this.enabled; }
-  public get isTranslating(): boolean { return this.enabled && this.baseAddress !== 0x0; }
   private readonly memory: Memory;
   private baseAddress: Address = 0x0;
   private mru: AddressCache = {};
@@ -286,7 +278,6 @@ class ListPageTablePeripheral extends Peripheral implements MMU {
   // MMU implementation.
   private enabled: boolean = false;
   public get isEnabled(): boolean { return this.enabled; }
-  public get isTranslating(): boolean { return this.enabled && this.baseAddress !== 0x0; }
   private readonly memory: Memory;
   private baseAddress: Address = 0x0;
   private pages: Page[] = [];

@@ -177,7 +177,6 @@ namespace FaultReason {
   export const MEMORY_FAULT = 0x03;
   export const OUT_OF_BOUNDS = 0x04;
   export const INVALID_INTERRUPT = 0x05;
-  export const PRIVILEGED_INSTRUCTION = 0x06;
 }
 
 type PeripheralAddressMap = { [address: number]: PeripheralMapping };
@@ -300,16 +299,6 @@ class VM {
     throw new Error(`vm: critical fault: ${message}`);
   }
 
-  /**
-   * Whether the program has mapped a fault handler.
-   */
-  private get isFaultMapped(): boolean {
-    return (
-      Interrupt.FAULT <= this.memory[this.INTERRUPT_TABLE_COUNT_ADDR] &&
-      this.memory[this.INTERRUPT_TABLE_ENTRIES_ADDR + Interrupt.FAULT] !== 0x0
-    );
-  }
-
   public fault(reason: FaultReason, message: string): void {
     console.error(`[FAULT] ${message}`);
     log.debug(`[FAULT] ${message}`);
@@ -319,7 +308,9 @@ class VM {
     }
 
     // Without a mapped fault handler the machine cannot continue.
-    if (!this.isFaultMapped) {
+    const handlerCount = this.memory[this.INTERRUPT_TABLE_COUNT_ADDR];
+    const handler = this.memory[this.INTERRUPT_TABLE_ENTRIES_ADDR + Interrupt.FAULT];
+    if (Interrupt.FAULT > handlerCount || handler === 0x0) {
       throw new Error(`fault: unhandled fault: ${message}`);
     }
 
@@ -1079,14 +1070,6 @@ class VM {
 
       switch (operation) {
         case Operation.HALT:
-          // A program running under an operating system can't stop the machine.
-          if (mmu.isTranslating && this.isFaultMapped) {
-            this.fault(
-              FaultReason.PRIVILEGED_INSTRUCTION,
-              `${Address.toString(virtualIp)}: halt while address translation is active`
-            );
-            break execution;
-          }
           result = "halt"; break execution;
 
         case Operation.WAIT:

@@ -22,6 +22,7 @@ import { BlockStatement } from './statements';
 import { TypeChecker, KindChecker, Source } from './typechecker';
 import { Syntax } from '@/lib/util';
 import { Compiler, FunctionCompiler, InterruptCompiler, GlobalCompiler, StorageCompiler, RegisterExhaustionError } from './compiler';
+import type { CompilerOptions } from './compiler';
 import { parse } from './parser';
 import { TypeTable } from './tables';
 
@@ -304,7 +305,7 @@ class GlobalDeclaration extends BaseValueDeclaration {
   /**
    * Returns the initialization code for this global (runs at startup).
    */
-  private compileInitCompiler(): GlobalCompiler | null {
+  private compileInitCompiler(options?: CompilerOptions): GlobalCompiler | null {
     // Global pre-declarations don't need initialization.
     if (!this.expression) {
       return null;
@@ -317,7 +318,7 @@ class GlobalDeclaration extends BaseValueDeclaration {
 
     // Otherwise, we need to compile initialization code.
     const reference = new Reference(this.qualifiedIdentifier);
-    const compiler = new GlobalCompiler(this.qualifiedIdentifier);
+    const compiler = new GlobalCompiler(this.qualifiedIdentifier, options);
     const sr = this.expression.compile(compiler);
     const dr = compiler.allocateRegister();
 
@@ -341,14 +342,14 @@ class GlobalDeclaration extends BaseValueDeclaration {
     return compiler;
   }
 
-  public compileInit(): Directive[] {
-    const compiler = this.compileInitCompilerLocated();
+  public compileInit(options?: CompilerOptions): Directive[] {
+    const compiler = this.compileInitCompilerLocated(options);
     return compiler ? compiler.compile() : [];
   }
 
-  private compileInitCompilerLocated(): GlobalCompiler | null {
+  private compileInitCompilerLocated(options?: CompilerOptions): GlobalCompiler | null {
     try {
-      return this.compileInitCompiler();
+      return this.compileInitCompiler(options);
     }
     catch (e) {
       if (e instanceof RegisterExhaustionError && !e.located) {
@@ -360,8 +361,8 @@ class GlobalDeclaration extends BaseValueDeclaration {
     }
   }
 
-  public compileInitSeparate(): { code: Directive[], data: Directive[] } {
-    const compiler = this.compileInitCompilerLocated();
+  public compileInitSeparate(options?: CompilerOptions): { code: Directive[], data: Directive[] } {
+    const compiler = this.compileInitCompilerLocated(options);
     if (!compiler) {
       return { code: [], data: [] };
     }
@@ -371,8 +372,8 @@ class GlobalDeclaration extends BaseValueDeclaration {
   /**
    * Compiles both data and initialization code for backwards compatibility.
    */
-  public compile(): Directive[] {
-    return [...this.compileData(), ...this.compileInit()];
+  public compile(options?: CompilerOptions): Directive[] {
+    return [...this.compileData(), ...this.compileInit(options)];
   }
 
   public toString() {
@@ -488,7 +489,7 @@ class FunctionDeclaration extends BaseValueDeclaration {
     this.references = nestedContext.references;
   }
 
-  public compile(): Directive[] {
+  public compile(options?: CompilerOptions): Directive[] {
     // No directives for pre-declarations.
     if (!this.block) {
       return [];
@@ -515,7 +516,7 @@ class FunctionDeclaration extends BaseValueDeclaration {
     }
 
     const compilerClass = this.interrupt ? InterruptCompiler : FunctionCompiler;
-    const compiler = new compilerClass(this.qualifiedIdentifier, parameters);
+    const compiler = new compilerClass(this.qualifiedIdentifier, parameters, options);
 
     // Compile the body.
     this.block.compile(compiler);
@@ -704,10 +705,10 @@ class TemplateFunctionDeclaration extends BaseValueDeclaration {
     functionDeclaration.typecheck(context);
   }
 
-  public compile(): Directive[] {
+  public compile(options?: CompilerOptions): Directive[] {
     const directives: Directive[] = [];
     this.instantiations.forEach((instantiation) => {
-      directives.push(...instantiation.declaration.compile());
+      directives.push(...instantiation.declaration.compile(options));
     });
     return directives;
   }
@@ -998,7 +999,7 @@ class NamespaceDeclaration extends NamedDeclaration {
     });
   }
 
-  public compile(): Directive[] {
+  public compile(options?: CompilerOptions): Directive[] {
     throw new InternalError(`namespace ${this.qualifiedIdentifier} cannot be compiled`);
   }
 
@@ -1171,8 +1172,9 @@ class LowLevelProgram {
    * until it has been typechecked.
    *
    * @param module the name of the module we're emitting.
+   * @param options how the program should be compiled; see `CompilerOptions`.
    */
-  public compile(module: string = 'out'): AssemblyProgram {
+  public compile(module: string = 'out', options: CompilerOptions = {}): AssemblyProgram {
     if (!this.typechecked) {
       throw new InternalError(`program has not been typechecked`);
     }
@@ -1196,10 +1198,10 @@ class LowLevelProgram {
     directives.push(new LabelDirective(compiler.generateReference('program')));
 
     // Emit @global::_init function for global initialization.
-    directives.push(...this.compileGlobalInit(globalDeclarations));
+    directives.push(...this.compileGlobalInit(globalDeclarations, options));
 
     functionDeclarations.forEach((declaration) => {
-      directives.push(...declaration.compile());
+      directives.push(...declaration.compile(options));
     });
 
     directives.push(new LabelDirective(compiler.generateReference('data')));
@@ -1217,7 +1219,7 @@ class LowLevelProgram {
    *
    * @param globalDeclarations the global declarations that need initialization.
    */
-  private compileGlobalInit(globalDeclarations: GlobalDeclaration[]): Directive[] {
+  private compileGlobalInit(globalDeclarations: GlobalDeclaration[], options: CompilerOptions): Directive[] {
     const directives: Directive[] = [];
 
     // Function label
@@ -1231,7 +1233,7 @@ class LowLevelProgram {
     const initCode: Directive[] = [];
     const initData: Directive[] = [];
     globalDeclarations.forEach((declaration) => {
-      const { code, data } = declaration.compileInitSeparate();
+      const { code, data } = declaration.compileInitSeparate(options);
       initCode.push(...code);
       initData.push(...data);
     });
