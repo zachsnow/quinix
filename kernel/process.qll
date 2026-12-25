@@ -19,9 +19,7 @@ namespace kernel {
     // one word for a slice-typed global initialized to `null`.
     global processes: std::vector<* process> = std::vector::create<* process>(MAX_PROCESSES);
 
-    // Describe a fault. `r0` is the faulting code's r0, which identifies
-    // failed QLL runtime checks.
-    function _fault_reason_string(reason: fault_reason, r0: byte): byte[] {
+    function _fault_reason_string(reason: fault_reason): byte[] {
       if (reason == fault_reason::INVALID_INSTRUCTION) {
         return "invalid instruction";
       }
@@ -37,50 +35,57 @@ namespace kernel {
       if (reason == fault_reason::INVALID_INTERRUPT) {
         return "invalid interrupt";
       }
-      if (reason == fault_reason::PRIVILEGED_INSTRUCTION) {
-        if (r0 == fault_reason::NULL_ERROR) {
-          return "null pointer";
-        }
-        if (r0 == fault_reason::BOUNDS_ERROR) {
-          return "index out of bounds";
-        }
-        if (r0 == fault_reason::CAPACITY_ERROR) {
-          return "capacity exceeded";
-        }
-        return "privileged instruction";
+      return "unknown";
+    }
+
+    function _abort_reason_string(reason: abort_reason): byte[] {
+      if (reason == abort_reason::NULL_POINTER) {
+        return "null pointer";
+      }
+      if (reason == abort_reason::OUT_OF_BOUNDS) {
+        return "index out of bounds";
+      }
+      if (reason == abort_reason::CAPACITY) {
+        return "capacity exceeded";
       }
       return "unknown";
+    }
+
+    // Report `event` (e.g. "fault") at the interrupted instruction, and kill the
+    // current process. The interrupt then returns to a *different* task.
+    function _kill_current(event: byte[], reason: byte[]): void {
+      std::console::print("process: ");
+      std::console::print(event);
+      std::console::print(" at ");
+      print_hex(interrupts::state->ip);
+      std::console::print(": ");
+      std::console::print(reason);
+      std::console::print("\n");
+      destroy_process(current_process());
     }
 
     // Error handler - called by trampoline which handles stack switching and INT return.
     .export function _error_interrupt(): void {
       var reason = *fault_reason::reason;
       var ip = interrupts::state->ip;
-      var r0 = interrupts::state->registers[0];
 
       // A fault while the kernel task is running is a kernel bug.
       if (!scheduler::current_task || !scheduler::current_task->table) {
         std::console::print("kernel fault at ");
         print_hex(ip);
         std::console::print(": ");
-        std::console::print(_fault_reason_string(reason, r0));
+        std::console::print(_fault_reason_string(reason));
         std::console::print("\n");
         panic("kernel: fault in kernel mode");
       }
 
-      std::console::print("process: fault at ");
-      print_hex(ip);
-      std::console::print(": ");
-      std::console::print(_fault_reason_string(reason, r0));
-      std::console::print("\n");
+      _kill_current("fault", _fault_reason_string(reason));
+    }
 
-      // Kill the faulting process.
-      var process = current_process();
-      destroy_process(process);
-
-      // When we return from here, we'll be returning to
-      // a *different* task.
-      return;
+    // Abort handler - called by trampoline. A user program failed a runtime
+    // check; its r0 holds an `abort_reason`.
+    .export function _abort_interrupt(): void {
+      _kill_current("abort", _abort_reason_string(interrupts::state->registers[0]));
     }
 
     function create_process(binary: byte[], parent_id: byte, args: byte[], args_len: byte): byte {
@@ -346,9 +351,10 @@ namespace kernel {
       log("process: initializing...");
 
 
-      // Register error handler.
-      // Use trampoline which switches to kernel stack before calling handler.
+      // Register error and abort handlers.
+      // Use trampolines which switch to kernel stack before calling handlers.
       support::interrupt(interrupts::ERROR, support::error_trampoline);
+      support::interrupt(interrupts::ABORT, support::abort_trampoline);
 
       log("process: initialized");
     }

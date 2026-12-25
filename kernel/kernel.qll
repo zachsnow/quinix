@@ -17,6 +17,7 @@ namespace kernel {
     .constant global ERROR: interrupt = 0x1;
     .constant global TIMER: interrupt = 0x2;
     .constant global SYSCALL: interrupt = 0x80;
+    .constant global ABORT: interrupt = 0x81;
 
     type state = struct {
       registers: byte[64];
@@ -35,17 +36,19 @@ namespace kernel {
     .constant global MEMORY_FAULT: fault_reason = 0x3;
     .constant global OUT_OF_BOUNDS: fault_reason = 0x4;
     .constant global INVALID_INTERRUPT: fault_reason = 0x5;
-    .constant global PRIVILEGED_INSTRUCTION: fault_reason = 0x6;
-
-    // Compiled QLL runtime checks put one of these in r0 and then execute
-    // `halt`, which faults with PRIVILEGED_INSTRUCTION in a user process.
-    // They must match the error codes in src/lowlevel/compiler.ts.
-    .constant global NULL_ERROR: byte = 0xe0000000;
-    .constant global BOUNDS_ERROR: byte = 0xe0000001;
-    .constant global CAPACITY_ERROR: byte = 0xe0000002;
 
     // The fault reason is stored at address 0x43 (after 65 saved registers + 2 header bytes).
     global reason: * fault_reason = <unsafe * fault_reason>0x43;
+  }
+
+  // When a QLL runtime check fails in a user program, compiled code puts one of
+  // these in r0 and triggers interrupts::ABORT. They must match the error codes
+  // in src/lowlevel/compiler.ts.
+  type abort_reason = byte;
+  namespace abort_reason {
+    .constant global NULL_POINTER: abort_reason = 0xe0000000;
+    .constant global OUT_OF_BOUNDS: abort_reason = 0xe0000001;
+    .constant global CAPACITY: abort_reason = 0xe0000002;
   }
 
   function log(message: byte[]): void {

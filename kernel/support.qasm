@@ -68,6 +68,18 @@ data @kernel_interrupt_sp 0x1FF00
   constant r0 0x0
   int r0
 
+; Interrupt trampoline for abort handler.
+@global::kernel::support::abort_trampoline:
+  constant r63 @kernel_interrupt_sp
+  load r63 r63
+  constant r62 0x1          ; Restore ONE; user code may have changed it.
+  constant r0 @_abort_return
+  constant r1 @global::kernel::process::_abort_interrupt
+  jmp r1
+@_abort_return:
+  constant r0 0x0
+  int r0
+
 ; Disable interrupts (write false to address 0x0).
 @global::kernel::support::disable_interrupts:
   constant r1 0x0000        ; Address 0x0 is interrupt enable flag.
@@ -114,10 +126,10 @@ data @kernel_interrupt_sp 0x1FF00
   add r3 r3 r1            ; Interrupt handler entry address.
   store r3 r2             ; Update handler entry.
 
-  ; Update the interrupt count to ensure high interrupts (like syscall 0x80) are mapped.
+  ; Update the interrupt count to ensure high interrupts (like syscall 0x80 and abort 0x81) are mapped.
   ; The count must be at least as high as the highest interrupt number used.
   constant r5 0x44        ; Count address (REGISTER_COUNT + 3, after fault reason).
-  constant r6 0x80        ; Ensure count >= 128 for syscalls.
+  constant r6 0x81        ; The highest interrupt number used.
   store r5 r6             ; Update count.
 
   jmp r0                  ; Return.

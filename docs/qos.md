@@ -81,9 +81,23 @@ When the kernel switches to a new process:
    - When main returns, exits via EXIT syscall with return value
 
 3. **Program runs** until it calls `exit` or faults. A fault in a user process prints
-   `process: fault at ...` and kills the process. This includes failed QLL runtime checks (such
-   as an out-of-bounds index) and any other `halt`. A fault while the kernel itself is running
+   `process: fault at ...` and kills the process. A fault while the kernel itself is running
    prints `kernel fault at ...` and panics.
+
+### Aborts
+
+When a QLL runtime check fails in a user program (for example, an out-of-bounds index), the
+compiled code triggers interrupt 0x81 with an error code in `r0`. The kernel prints
+`process: abort at ...` with the reason and kills the process.
+
+| `r0` | Reason |
+|------|--------|
+| 0xe0000000 | null pointer |
+| 0xe0000001 | index out of bounds |
+| 0xe0000002 | capacity exceeded |
+
+A `halt` instruction, which the compiler never emits for user programs outside the unreachable
+end of the entrypoint, stops the whole machine.
 
 ### Syscall Interface
 

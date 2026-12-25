@@ -670,12 +670,10 @@ function main(args: string): byte {
       .mkdir('/t')
       .addProgram('/t/bounds', program('a[i] = 1;'))
       .addProgram('/t/null', program('*p = 1;'))
-      .addProgram('/t/halt', `function stop(): void; ${program('stop();')}`, '@global::stop:\n  constant r0 0x1\n  halt\n')
       .addProgram('/bin/hello', HELLO);
-    const run = await runKernel(disk, ['run /t/bounds', 'run /t/null', 'run /t/halt', 'run /bin/hello']);
-    expect(run.output).toMatch(/process: fault at 0x[0-9a-f]+: index out of bounds/);
-    expect(run.output).toMatch(/process: fault at 0x[0-9a-f]+: null pointer/);
-    expect(run.output).toMatch(/process: fault at 0x[0-9a-f]+: privileged instruction/);
+    const run = await runKernel(disk, ['run /t/bounds', 'run /t/null', 'run /bin/hello']);
+    expect(run.output).toMatch(/process: abort at 0x[0-9a-f]+: index out of bounds/);
+    expect(run.output).toMatch(/process: abort at 0x[0-9a-f]+: null pointer/);
     expect(run.output).not.toContain('unreachable');
     expect(run.output).toContain('hello from user');
     expect(run.result).toBe(0);
