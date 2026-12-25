@@ -105,19 +105,20 @@ namespace graphics {
       return;
     }
 
-    // Bresenham's line algorithm
-    var dx: byte = x1 > x0 ? x1 - x0 : x0 - x1;
-    var dy: byte = y1 > y0 ? y1 - y0 : y0 - y1;
+    // Bresenham's line algorithm. The error term goes negative, so it must be
+    // compared as a signed int.
+    var dx: int = <unsafe int>(x1 > x0 ? x1 - x0 : x0 - x1);
+    var dy: int = <unsafe int>(y1 > y0 ? y1 - y0 : y0 - y1);
     var sx: byte = x0 < x1 ? 1 : -1;
     var sy: byte = y0 < y1 ? 1 : -1;
-    var err: byte = dx - dy;
+    var err: int = dx - dy;
 
     while (true) {
       set_pixel(fb, x0, y0, color);
       if (x0 == x1 && y0 == y1) {
         break;
       }
-      var e2: byte = 2 * err;
+      var e2: int = 2 * err;
       if (e2 > 0 - dy) {
         err = err - dy;
         x0 = x0 + sx;

@@ -108,7 +108,7 @@ To run the kernel with the example disk image:
 bun run qos
 ```
 
-It implements a minimal shell; try `run bin/hello.qbin` or `run bin/brickout.qbin`.
+It implements a minimal shell; try `run bin/hello-world.qbin` or `run bin/brickout.qbin`.
 
 Run tests:
 

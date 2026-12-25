@@ -20,7 +20,7 @@ import { LowLevelProgram } from '@/lowlevel/lowlevel';
 import { AssemblyProgram } from '@/assembly/assembly';
 import { TimerPeripheral, ClockPeripheral } from '@/vm/peripherals';
 import { DebugBreakPeripheral, DebugOutputPeripheral } from '@/platform/server/peripherals';
-import { getStdLib, getBareEntrypoint, getAllocator } from '@test/helpers';
+import { PATHS, getStdLib, getBareEntrypoint, getAllocator } from '@test/helpers';
 
 const ROOT_DIR = path.resolve(__dirname, '..', '..');
 
@@ -142,6 +142,10 @@ function runQLL(
       libs.push(getStdLib());
     } else if (directives.libs.has('alloc')) {
       libs.push(getAllocator());
+    }
+    if (directives.libs.has('graphics')) {
+      const text = fs.readFileSync(PATHS.shared.graphics, 'utf-8');
+      libs.push(LowLevelProgram.parse(text, PATHS.shared.graphics));
     }
 
     const userProgram = LowLevelProgram.parse(source, filename);
