@@ -1064,4 +1064,45 @@ describe("VM machine checks", () => {
     await expect(new VM({ enableMmu: true, mmuPages: 31 }).run(Uint32Array.from([0])))
       .resolves.toBe(0);
   });
+
+  test("breakpoints are ignored without a debugger", async () => {
+    const vm = new VM({ cycles: 100, breakpoints: [{ type: "execute", address: VM.PROGRAM_ADDR }] });
+    await expect(vm.run(Uint32Array.from([0]))).resolves.toBe(0);
+  });
+
+  test("peripherals may not overlap the program", async () => {
+    class LargePeripheral extends BufferedPeripheral {
+      public readonly name = "large";
+      public readonly identifier = 0x99;
+    }
+    await expect(new VM({ peripherals: [new LargePeripheral(0x1000)] }).run(Uint32Array.from([0])))
+      .rejects.toThrow(/peripheral large does not fit/);
+  });
+
+  test("programs must fit in memory", async () => {
+    await expect(new VM({ size: 0x1001 }).run(Uint32Array.from([0, 0])))
+      .rejects.toThrow(/program does not fit in memory/);
+  });
+
+  test("timer intervals are measured from the instruction that sets them", async () => {
+    class ProbePeripheral extends TimerPeripheral {
+      public cyclesAtNotify: number[] = [];
+      public notify(address: number) {
+        this.cyclesAtNotify.push(this.vm!.stats.cycles);
+        super.notify(address);
+      }
+    }
+    const timer = new ProbePeripheral();
+    const vm = new VM({ peripherals: [timer] });
+    await vm.run(new Program([
+      Instruction.createOperation(Operation.CONSTANT, 1),
+      Instruction.createImmediate(0x300),
+      ...new Array(100).fill(Instruction.createOperation(Operation.NOP)),
+      Instruction.createOperation(Operation.STORE, 1, 0),
+      Instruction.createOperation(Operation.STORE, 1, 0),
+      Instruction.createOperation(Operation.HALT),
+    ]).encode());
+    expect(timer.cyclesAtNotify).toEqual([101, 102]);
+    expect(vm.stats.cycles).toBe(103);
+  });
 });

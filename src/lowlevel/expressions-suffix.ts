@@ -139,6 +139,11 @@ class CallExpression extends Expression {
     });
   }
 
+  public makeStatic(): boolean {
+    // Multi-word results are returned into the caller's frame.
+    return false;
+  }
+
   public toString() {
     const args = this.argumentExpressions.join(', ');
     return `${this.expression}(${args})`;
@@ -267,6 +272,10 @@ class DotExpression extends SuffixExpression {
   public get assignable() {
     // A member of a temporary (e.g. `f().x`) is not assignable.
     return this.expression.assignable;
+  }
+
+  public makeStatic(): boolean {
+    return this.expression.makeStatic();
   }
 
   public toString() {
@@ -478,6 +487,10 @@ class IndexExpression extends SuffixExpression {
     return true;
   }
 
+  public makeStatic(): boolean {
+    return !(this.expression.concreteType instanceof ArrayType) || this.expression.makeStatic();
+  }
+
   public toString() {
     return `(${this.expression})[${this.index}]`;
   }
@@ -551,6 +564,12 @@ class SliceExpression extends SuffixExpression {
 
   public get assignable() {
     return false;
+  }
+
+  public escapeReferences(): boolean {
+    return this.expression.concreteType instanceof ArrayType ?
+      this.expression.makeStatic() :
+      this.expression.escapeReferences();
   }
 
   public compile(compiler: Compiler, lvalue?: boolean): Register {

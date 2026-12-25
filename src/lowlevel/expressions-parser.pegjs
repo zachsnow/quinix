@@ -12,7 +12,7 @@ PrimaryExpression
     / b:BoolLiteral {  return new BoolLiteralExpression(b).at(location(), text(), options); }
     / ArrayExpression
     / StructExpression
-    / "(" e:Expression ")" { return e; }
+    / "(" _ e:Expression _ ")" { return e; }
     / NullToken { return new NullExpression().at(location(), text(), options); }
     / VoidToken { return new VoidExpression().at(location(), text(), options); }
     / SizeofToken _ t:Type { return new SizeofExpression(t).at(location(), text(), options); }

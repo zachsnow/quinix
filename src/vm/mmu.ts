@@ -2,6 +2,8 @@ import { logger } from '@/lib/logger';
 
 import { Memory, Address, Immediate, Offset } from '@/lib/types';
 import { Peripheral } from './peripherals';
+import type { PeripheralMapping } from './peripherals';
+import type { VM } from './vm';
 
 const log = logger('vm:mmu');
 
@@ -140,6 +142,15 @@ type AddressCache = { [virtualAddress: number]: Address };
 // Top 20 bits of a level-2 (or cached) entry: the physical page address.
 const PAGE_MASK = 0xFFFFF000;
 
+/**
+ * Whether the given page flags describe a present page that permits *every*
+ * kind of access in the requested flags.
+ */
+function permits(pageFlags: AccessFlags, flags: AccessFlags): boolean {
+  const required = flags | AccessFlags.Present;
+  return (pageFlags & required) === required;
+}
+
 class TwoLevelPageTablePeripheral extends Peripheral implements MMU {
   public name = "two-level-page-table";
   public identifier = 0x80000001;
@@ -172,6 +183,15 @@ class TwoLevelPageTablePeripheral extends Peripheral implements MMU {
     this.mru = {};
   }
 
+  public map(vm: VM, mapping: PeripheralMapping): void {
+    super.map(vm, mapping);
+
+    // The machine starts each run with no page table and the MMU disabled.
+    this.disable();
+    this.baseAddress = 0x0;
+    this.mru = {};
+  }
+
   public translate(virtualAddress: Address, flag: AccessFlags): Address | undefined {
     // MMU not enabled (e.g. when in an interrupt).
     if (!this.enabled) {
@@ -197,7 +217,7 @@ class TwoLevelPageTablePeripheral extends Peripheral implements MMU {
       entryFlags = cachedAddress & 0b1111;
 
       // Check flags.
-      if (!(entryFlags & AccessFlags.Present) || !(entryFlags & flag)) {
+      if (!permits(entryFlags, flag)) {
         return;
       }
       return physicalAddress + physicalOffset;
@@ -210,7 +230,7 @@ class TwoLevelPageTablePeripheral extends Peripheral implements MMU {
     entryFlags = level1Flags;
 
     // Check flags.
-    if (!(entryFlags & AccessFlags.Present) || !(entryFlags & flag)) {
+    if (!permits(entryFlags, flag)) {
       return;
     }
 
@@ -220,7 +240,7 @@ class TwoLevelPageTablePeripheral extends Peripheral implements MMU {
     entryFlags = tableEntry & 0b1111; // Last 4 bits.
 
     // Check flags.
-    if (!(entryFlags & AccessFlags.Present) || !(entryFlags & flag)) {
+    if (!permits(entryFlags, flag)) {
       return;
     }
 
@@ -287,7 +307,9 @@ class ListPageTablePeripheral extends Peripheral implements MMU {
 
   private rebuild() {
     const pages: Page[] = [];
-    const size = this.memory[this.baseAddress];
+    // Entries that don't fit in physical memory aren't mapped.
+    const maxSize = Math.max(0, Math.floor((this.memory.length - this.baseAddress - 1) / 4));
+    const size = Math.min(this.memory[this.baseAddress] ?? 0, maxSize);
     for (let i = 0; i < size; i++) {
       const page = {
         virtualAddress: this.memory[this.baseAddress + 1 + i * 4 + 0],
@@ -304,6 +326,15 @@ class ListPageTablePeripheral extends Peripheral implements MMU {
       return a.virtualAddress - b.virtualAddress;
     });
     return pages;
+  }
+
+  public map(vm: VM, mapping: PeripheralMapping): void {
+    super.map(vm, mapping);
+
+    // The machine starts each run with no page table and the MMU disabled.
+    this.disable();
+    this.baseAddress = 0x0;
+    this.pages = [];
   }
 
   public translate(virtualAddress: Address, flag: AccessFlags): Address | undefined {
@@ -323,7 +354,7 @@ class ListPageTablePeripheral extends Peripheral implements MMU {
         virtualAddress >= page.virtualAddress &&
         virtualAddress < page.virtualAddress + page.size) {
       // Cache hit - check flags
-      if (!(page.flags & flag)) {
+      if (!permits(page.flags, flag)) {
         log.debug(() => `translate ${Immediate.toString(virtualAddress)}: wrong flags (has ${page!.flags}, need ${flag})`);
         return;
       }
@@ -345,7 +376,7 @@ class ListPageTablePeripheral extends Peripheral implements MMU {
     this.lastPage = page;
 
     // Not mapped with correct flags.
-    if (!(page.flags & flag)) {
+    if (!permits(page.flags, flag)) {
       log.debug(() => `translate ${Immediate.toString(virtualAddress)}: wrong flags (has ${page!.flags}, need ${flag})`);
       return;
     }

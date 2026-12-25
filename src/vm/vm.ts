@@ -352,6 +352,11 @@ class VM {
 
       // Update the mapping table.
       const peripheralSize = peripheral.io + peripheral.shared;
+      if (baseAddress + peripheralSize > VM.PROGRAM_ADDR) {
+        throw new Error(
+          `peripheral ${peripheral.name} does not fit in peripheral memory (${Address.toString(baseAddress + peripheralSize)} > ${Address.toString(VM.PROGRAM_ADDR)})`
+        );
+      }
       const mapping = {
         peripheral,
         base: baseAddress,
@@ -498,6 +503,11 @@ class VM {
   }
 
   private loadProgram(program: Uint32Array) {
+    if (VM.PROGRAM_ADDR + program.length > this.memorySize) {
+      throw new Error(
+        `program does not fit in memory: ${program.length} words at ${Address.toString(VM.PROGRAM_ADDR)}, memory size ${this.memorySize} words`
+      );
+    }
     this.memory.set(program, VM.PROGRAM_ADDR);
     this.state.registers[Register.IP] = VM.PROGRAM_ADDR;
   }
@@ -759,7 +769,7 @@ class VM {
       }
 
       // Pause each step at the peripheral frequency to allow them to run.
-      let result = this.step(this.peripheralFrequency);
+      const result = this.step(this.peripheralFrequency);
       this.stats.steps++;
 
       switch (result) {
@@ -883,6 +893,7 @@ class VM {
     // is not currently mapped and should be ignored.
     const handler = this.memory[this.INTERRUPT_TABLE_ENTRIES_ADDR + interrupt];
     if (handler === 0x0) {
+      this.stats.interruptsIgnored++;
       log.debug(
         `interrupt ${Immediate.toString(
           interrupt
@@ -933,17 +944,10 @@ class VM {
     virtualAddress: Address
   ): Promise<VMResult | undefined> {
     // Already stepping through the code.
-    if (this.debugger) {
+    if (this.debugger || !this.debuggerFactory) {
       return;
     }
 
-    // No debugger factory provided - skip breakpoints.
-    if (!this.debuggerFactory) {
-      log.debug(
-        `breakpoint ${Immediate.toString(virtualAddress)} (no debugger)`
-      );
-      return;
-    }
 
     log.debug(`breakpoint ${Immediate.toString(virtualAddress)}`);
     try {
@@ -971,15 +975,19 @@ class VM {
     const memorySize = this.memorySize;
     const verbose = log.isVerbose;
 
-    // Instructions retired this step; added to `stats.cycles` on exit.
+    // Instructions retired this step; added to `stats.cycles` on exit, and
+    // before notifying a peripheral (which may depend on the current time).
     let stepCycles = 0;
+    let syncedCycles = 0;
     const remainingCycles = this.maxCycles !== undefined
       ? this.maxCycles - this.stats.cycles
       : Infinity;
     const stepLimit = Math.min(cycles ?? Infinity, remainingCycles);
 
-    // Cache whether we have breakpoints/watchpoints to avoid checks when empty
-    const hasBreakpoints = Object.keys(this.breakpointAddresses).length > 0;
+    // Cache whether we have breakpoints/watchpoints to avoid checks when empty.
+    // Without a debugger to stop in, breakpoints are ignored.
+    const hasBreakpoints = this.debuggerFactory !== undefined &&
+      Object.keys(this.breakpointAddresses).length > 0;
     const hasWatchpoints = this.watchpoints.length > 0;
 
     // All exits from the loop `break execution` so that cycles are synced.
@@ -1073,6 +1081,9 @@ class VM {
           const interrupt = registers[sr0];
           const prepared = this.prepareInterrupt(interrupt);
           if (prepared) {
+            // The interrupt itself takes a cycle, too.
+            stepCycles++;
+
             // Interrupt return always continues execution (the scheduler may have
             // switched to a different task). Regular interrupts continue to execute
             // the handler.
@@ -1178,6 +1189,8 @@ class VM {
               if (verbose) {
                 log.debug(`notifying peripheral ${peripheralMapping.peripheral.name}...`);
               }
+              this.stats.cycles += stepCycles - syncedCycles;
+              syncedCycles = stepCycles;
               peripheralMapping.peripheral.notify(
                 physicalAddress - peripheralMapping.base
               );
@@ -1431,7 +1444,7 @@ class VM {
       if (stepCycles >= stepLimit) {
         // Machine total limit.
         if (stepCycles >= remainingCycles) {
-          this.stats.cycles += stepCycles;
+          this.stats.cycles += stepCycles - syncedCycles;
           this.critical(`exceeded max cycles ${this.maxCycles}`);
         }
 
@@ -1440,8 +1453,7 @@ class VM {
       }
     }
 
-    // Cycles are counted locally and synced once per step.
-    this.stats.cycles += stepCycles;
+    this.stats.cycles += stepCycles - syncedCycles;
     return result;
   }
 }

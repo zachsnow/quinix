@@ -246,9 +246,10 @@ class Compiler {
    * @param name the name of the reference
    */
   public createReference(identifier: string): Reference {
-    // Created labels have suffix `$` which means they cannot clash
-    // with user-generated labels.w
-    return new Reference(`${this.prefix}_${identifier}$`);
+    // User identifiers never contain `$`, so created labels cannot clash with
+    // them, nor with labels created for a function whose name extends ours
+    // (e.g. `f` and `f_for`).
+    return new Reference(`${this.prefix}$${identifier}$`);
   }
 
   /**
@@ -285,7 +286,8 @@ class Compiler {
    */
   public emitStaticData(values: number[], hint?: string): Reference {
     const reference = this.generateReference(hint);
-    this.staticData.push(new DataDirective(reference, new ImmediatesData(values)));
+    // `data` requires at least one word.
+    this.staticData.push(new DataDirective(reference, new ImmediatesData(values.length ? values : [0])));
     return reference;
   }
 
@@ -488,7 +490,7 @@ class Compiler {
   }
 
   public emitPushMany(n: number, comment: string = ''): void {
-    this.emit(this.pushMany(n));
+    this.emit(this.pushMany(n, comment));
   }
 
   protected pushMany(n: number, comment: string = ''): Directive[] {
@@ -713,6 +715,45 @@ class Compiler {
   }
 
   /**
+   * Copies the `size` words at the address in `sr` to `cr` consecutive locations
+   * starting at the address in `dr`.
+   *
+   * NOTE: This modifies dr and cr in place (dr will point past the stored data,
+   * cr will be 0).
+   *
+   * @param dr destination address register.
+   * @param sr source address register.
+   * @param size the number of bytes to copy each time.
+   * @param cr count register.
+   * @param comment optional comment.
+   */
+  public emitRepeatedCopy(dr: Register, sr: Register, size: number, cr: Register, comment: string = ''): void {
+    const loop = this.generateReference('repeat_loop');
+    const end = this.generateReference('repeat_end');
+    const si = this.allocateRegister(); // Copy of source address (advanced by each copy).
+
+    this.emitZeroJump(Operation.JZ, cr, end);
+    this.emit([
+      new LabelDirective(loop),
+      new InstructionDirective(Instruction.createOperation(Operation.MOV, si, sr)).comment(comment),
+    ]);
+    this.emitStaticCopy(dr, si, size);
+    if (size === 1) {
+      // Single-word copies don't advance the destination.
+      this.emitIncrement(dr, 1);
+    }
+    this.emit([
+      new InstructionDirective(Instruction.createOperation(Operation.SUB, cr, cr, Compiler.ONE)),
+    ]);
+    this.emitZeroJump(Operation.JNZ, cr, loop);
+    this.emit([
+      new LabelDirective(end),
+    ]);
+
+    this.deallocateRegister(si);
+  }
+
+  /**
    * Emits a reference to the given identifier.
    *
    * @param identifier the identifier to reference.
@@ -898,13 +939,24 @@ class Compiler {
    */
   public emitBranch(operation: Operation.JZ | Operation.JNZ, r: Register, type: Type, target: Reference): void {
     const tr = this.emitTruthTest(r, type);
+    this.emitZeroJump(operation, tr, target);
+    this.releaseTruthTest(tr, r);
+  }
+
+  /**
+   * Emits a jump to `target` when the word in `r` is zero (`JZ`) or non-zero (`JNZ`).
+   *
+   * @param operation `Operation.JZ` or `Operation.JNZ`.
+   * @param r the register to test.
+   * @param target the reference to jump to.
+   */
+  private emitZeroJump(operation: Operation.JZ | Operation.JNZ, r: Register, target: Reference): void {
     const jr = this.allocateRegister();
     this.emit([
       new ConstantDirective(jr, new ReferenceConstant(target)),
-      new InstructionDirective(Instruction.createOperation(operation, undefined, tr, jr)),
+      new InstructionDirective(Instruction.createOperation(operation, undefined, r, jr)),
     ]);
     this.deallocateRegister(jr);
-    this.releaseTruthTest(tr, r);
   }
 
   /**

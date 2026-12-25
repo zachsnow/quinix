@@ -132,6 +132,12 @@ abstract class BufferedPeripheral extends Peripheral {
     this.mapping.view[this.SIZE_ADDR] = 0x0;
   }
 
+  public unmap(): void {
+    // Don't let a partial transfer leak into the next run.
+    this.inputBuffer = undefined;
+    this.outputBuffer = [];
+  }
+
   public notify(address: Address): void {
     if (!this.mapping) {
       this.unmapped();

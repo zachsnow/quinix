@@ -9,6 +9,43 @@ import type { PeripheralMapping } from "./peripherals";
 import { VM } from "./vm";
 
 describe("MMU", () => {
+  test("translation is disabled again when the VM is rerun", async () => {
+    const mmuBase = 0x300;
+    const vm = new VM({ size: 0x2000, cycles: 100 });
+
+    // Point the MMU at an empty page table at 0x1800, and enable it by
+    // returning from an interrupt to a halt.
+    const program = new Uint32Array(0x20);
+    program.set([
+      0x05010000, mmuBase, // constant r1 mmuBase
+      0x05020000, 0x1800,  // constant r2 0x1800
+      0x03010200,          // store r1 r2
+      0x05030000, 0x42,    // constant r3 0x42 (the saved ip)
+      0x05040000, 0x1010,  // constant r4 0x1010
+      0x03030400,          // store r3 r4
+      0x01000000,          // int r0
+    ]);
+    await expect(vm.run(program)).rejects.toThrow(/not executable/);
+
+    // Address 0x1000 would not be executable were the MMU still enabled.
+    await expect(vm.run(Uint32Array.from([0]))).resolves.toBe(0);
+  });
+
+  test("a page table that runs past the end of memory is truncated", () => {
+    const memory = new Memory(0x400);
+    const view = memory.createView(0x200, 0x100);
+    const mmu = new ListPageTablePeripheral(memory);
+    mmu.map(new VM(), { base: 0x100, peripheral: mmu, view });
+    memory[0x3f0] = 0xffffffff;
+    memory.set([0x5000, 0x0, 0x100, AccessFlags.Present | AccessFlags.Read], 0x3f1);
+    view[0] = 0x3f0;
+    mmu.notify(0);
+    mmu.enable();
+    expect(mmu.translate(0x5001, AccessFlags.Read)).toBe(0x1);
+    // Every requested flag is required.
+    expect(mmu.translate(0x5001, AccessFlags.Read | AccessFlags.Write)).toBeUndefined();
+  });
+
   test("VM.translate uses the current MMU without faulting", async () => {
     const size = 0x10000;
     const vm = new VM({ size, enableMmu: true, mmuPages: 2 });

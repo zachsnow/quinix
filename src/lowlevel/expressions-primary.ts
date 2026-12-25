@@ -5,7 +5,7 @@ import { duplicates, InternalError, stringToCodePoints, writeOnce } from '@/lib/
 import { Compiler, StorageCompiler } from './compiler';
 import { TypeTable } from './tables';
 import { KindChecker, TypeChecker } from './typechecker';
-import { ArrayType, PointerType, SliceType, StructType, TemplateType, Type } from './types';
+import { ArrayType, PointerType, SliceType, SLICE_DESCRIPTOR_SIZE, StructType, TemplateType, Type } from './types';
 import type { Storage } from './types';
 import { Expression } from './expressions-base';
 
@@ -78,7 +78,7 @@ class IdentifierExpression extends Expression {
       // each template instantiation so that when we compile the reference
       // to this function we will find it.
       const instantiatedType = cType.instantiate(context, new KindChecker(), this.typeArgs, this.location);
-      this.qualifiedIdentifier = `${qualifiedIdentifier}<${instantiatedType.toQualifiedString()}>`;
+      this.qualifiedIdentifier = TemplateType.mangle(qualifiedIdentifier, this.typeArgs);
       if (needsReference) {
         context.reference(this.qualifiedIdentifier);
       }
@@ -98,9 +98,10 @@ class IdentifierExpression extends Expression {
 
       // Once we instantiate this type, we need to record the mangled name
       // so we can emit it during compilation.
-      return cType.extendInstantiators((ctx, k, instantiatedType: Type) => {
+      return cType.extendInstantiators((ctx, k, instantiatedType, bindings) => {
+        const typeArgs = cType.typeVariables.map((tv) => bindings.get(tv).value);
         this.instantiated = true;
-        this.qualifiedIdentifier = `${qualifiedIdentifier}<${instantiatedType.toQualifiedString()}>`;
+        this.qualifiedIdentifier = TemplateType.mangle(qualifiedIdentifier, typeArgs);
         if (needsReference) {
           context.reference(this.qualifiedIdentifier);
         }
@@ -255,8 +256,8 @@ class BoolLiteralExpression extends Expression {
   }
 
   protected check(context: TypeChecker, contextualType?: Type): Type {
-    // If we contextually know we want a specific numeric type, let's use that.
-    if (contextualType && contextualType.numeric) {
+    // If we contextually know we want a specific integer type, let's use that.
+    if (contextualType && contextualType.isInteger) {
       return contextualType;
     }
     return context.builtinType('bool');
@@ -285,24 +286,39 @@ type LiteralExpression = {
 }
 
 /**
+ * Returns the words of a value of the given type initialized with the given
+ * expression, or `undefined` if they are not known at compile time.
+ */
+function constantInitializerWords(type: Type, expression: Expression): number[] | undefined {
+  if (type.integral || type.isFloat) {
+    const constant = expression.constant();
+    return constant === undefined ? undefined : [constant];
+  }
+
+  // The address of a slice's data isn't known until assembly, unless it is null.
+  if (SliceType.isSliceLike(type) && expression.constant() === 0) {
+    return new Array(type.size).fill(0);
+  }
+  if (Type.isSliceConversion(expression.concreteType, type)) {
+    return;
+  }
+  return expression.constantWords();
+}
+
+/**
  * Returns the words of the given literal expressions if they are all
- * single-word compile-time constants, and `undefined` otherwise.
+ * compile-time constants, and `undefined` otherwise.
  */
 function constantLiteralWords(literalExpressions: readonly LiteralExpression[]): number[] | undefined {
   const words: number[] = [];
   for (const literalExpression of literalExpressions) {
-    if (literalExpression.type.size !== 1) {
+    const literalWords = literalExpression.expression ?
+      constantInitializerWords(literalExpression.type, literalExpression.expression) :
+      new Array<number>(literalExpression.type.size).fill(0);
+    if (literalWords === undefined) {
       return;
     }
-    if (!literalExpression.expression) {
-      words.push(0);
-      continue;
-    }
-    const constant = literalExpression.expression.constant();
-    if (constant === undefined) {
-      return;
-    }
-    words.push(constant);
+    literalWords.forEach((word) => words.push(word));
   }
   return words;
 }
@@ -407,6 +423,16 @@ function compileLiteralExpressions(hint: string, compiler: Compiler, literalExpr
   return r;
 }
 
+/**
+ * Implements `escapeReferences` for literals; see `Expression.escape`.
+ */
+function escapeLiteralExpressions(literalExpressions: readonly LiteralExpression[]): boolean {
+  // Visit every expression, even once we know the answer.
+  return literalExpressions.map(({ expression, type }) => {
+    return expression === undefined || expression.escape(type);
+  }).every((escapes) => escapes);
+}
+
 class CharLiteralExpression extends Expression {
   public readonly codePoint: number;
 
@@ -433,6 +459,10 @@ class CharLiteralExpression extends Expression {
       new ConstantDirective(r, new ImmediateConstant(this.codePoint)),
     ]);
     return r;
+  }
+
+  public constant(): Immediate {
+    return this.codePoint;
   }
 
   public toString() {
@@ -473,6 +503,10 @@ class StringLiteralExpression extends Expression {
   public makeStatic(): boolean {
     this.isStatic = true;
     return true;
+  }
+
+  public constantWords(): number[] {
+    return [...this.codePoints];
   }
 
   public get length(): number {
@@ -549,21 +583,29 @@ class ArrayLiteralExpression extends Expression {
   }
 
   public compile(compiler: Compiler, lvalue?: boolean): Register {
+    return compileLiteralExpressions('array_literal', compiler, this.literalExpressions, this.isStatic);
+  }
+
+  private get literalExpressions(): LiteralExpression[] {
     const type = (this.concreteType as ArrayType).index();
-    const expressions = this.expressions.map((expression) => {
-      return {
-        expression,
-        type,
-      }
+    return this.expressions.map((expression) => {
+      return { expression, type };
     });
-    return compileLiteralExpressions('array_literal', compiler, expressions, this.isStatic);
+  }
+
+  public constantWords(): number[] | undefined {
+    return constantLiteralWords(this.literalExpressions);
   }
 
   private isStatic: boolean = false;
 
   public makeStatic(): boolean {
-    this.isStatic = this.expressions.every((e) => e.constant() !== undefined) && (this.concreteType as ArrayType).index().size === 1;
+    this.isStatic = this.constantWords() !== undefined;
     return this.isStatic;
+  }
+
+  public escapeReferences(): boolean {
+    return escapeLiteralExpressions(this.literalExpressions);
   }
 
   public toString() {
@@ -622,23 +664,61 @@ class ArrayRepeatExpression extends Expression {
   }
 
   public compile(compiler: Compiler, lvalue?: boolean): Register {
-    const elementType = (this.concreteType as ArrayType).index();
-    // Create array of the same expression repeated `count` times.
-    const expressions: { expression: Expression; type: Type }[] = [];
-    for (let i = 0; i < this.count; i++) {
-      expressions.push({
-        expression: this.expression,
-        type: elementType,
-      });
+    if (!this.count || this.constantWords() !== undefined) {
+      return compileLiteralExpressions('array_repeat', compiler, this.literalExpressions, this.isStatic);
     }
-    return compileLiteralExpressions('array_repeat', compiler, expressions, this.isStatic);
+    if (!(compiler instanceof StorageCompiler)) {
+      throw new InternalError(`expected storage when compiling array repeat expression`);
+    }
+
+    // Evaluate the value once, and then store `count` copies of it.
+    const elementType = this.elementType;
+    const identifier = compiler.generateIdentifier('array_repeat');
+    compiler.allocateStorage(identifier, this.concreteType.size);
+
+    let er = this.expression.compile(compiler);
+    er = compiler.emitConversion(er, this.expression.concreteType, elementType);
+
+    const dr = compiler.allocateRegister();
+    compiler.emitIdentifier(identifier, 'local', dr, false);
+    if (elementType.integral || elementType.isFloat) {
+      compiler.emitStaticStore(dr, er, this.count, 'array repeat');
+    }
+    else {
+      const cr = compiler.allocateRegister();
+      compiler.emit([
+        new ConstantDirective(cr, new ImmediateConstant(this.count)).comment('array repeat count'),
+      ]);
+      compiler.emitRepeatedCopy(dr, er, elementType.size, cr, 'array repeat');
+      compiler.deallocateRegister(cr);
+    }
+    compiler.deallocateRegister(er);
+
+    compiler.emitIdentifier(identifier, 'local', dr, false);
+    return dr;
+  }
+
+  private get elementType(): Type {
+    return (this.concreteType as ArrayType).index();
+  }
+
+  private get literalExpressions(): LiteralExpression[] {
+    return new Array<LiteralExpression>(this.count).fill({ expression: this.expression, type: this.elementType });
+  }
+
+  public constantWords(): number[] | undefined {
+    return constantLiteralWords(this.literalExpressions);
   }
 
   private isStatic: boolean = false;
 
   public makeStatic(): boolean {
-    this.isStatic = this.expression.constant() !== undefined && (this.concreteType as ArrayType).index().size === 1;
+    this.isStatic = this.constantWords() !== undefined;
     return this.isStatic;
+  }
+
+  public escapeReferences(): boolean {
+    return this.expression.escape(this.elementType);
   }
 
   public toString() {
@@ -729,6 +809,18 @@ class StructLiteralExpression extends Expression {
     return compileLiteralExpressions('struct_literal', compiler, this.memberExpressions);
   }
 
+  public constantWords(): number[] | undefined {
+    return constantLiteralWords(this.memberExpressions);
+  }
+
+  public makeStatic(): boolean {
+    return false;
+  }
+
+  public escapeReferences(): boolean {
+    return escapeLiteralExpressions(this.memberExpressions);
+  }
+
   public toString() {
     return `{ ${this.memberLiteralExpressions.map((m) => `${m.identifier} = ${m.expression}`).join(', ')} }`;
   }
@@ -795,6 +887,14 @@ class NullExpression extends Expression {
 
   public compile(compiler: Compiler, lvalue?: boolean): Register {
     const dr = compiler.allocateRegister();
+    if (this.concreteType instanceof SliceType) {
+      // Slices are represented by the address of their descriptor.
+      const reference = compiler.emitStaticData(new Array(SLICE_DESCRIPTOR_SIZE).fill(0), 'null_slice');
+      compiler.emit([
+        new ConstantDirective(dr, new ReferenceConstant(reference)).comment('null slice'),
+      ]);
+      return dr;
+    }
     compiler.emit([
       new ConstantDirective(dr, new ImmediateConstant(0)),
     ]);
@@ -864,5 +964,5 @@ class SizeofExpression extends Expression {
  */
 
 export {
-  ArrayLiteralExpression, ArrayRepeatExpression, BoolLiteralExpression, CharLiteralExpression, FloatLiteralExpression, IdentifierExpression, IntLiteralExpression, NullExpression, SizeofExpression, StringLiteralExpression, StructLiteralExpression, VoidExpression, floatToInt,
+  ArrayLiteralExpression, ArrayRepeatExpression, BoolLiteralExpression, CharLiteralExpression, FloatLiteralExpression, IdentifierExpression, IntLiteralExpression, NullExpression, SizeofExpression, StringLiteralExpression, StructLiteralExpression, VoidExpression, constantInitializerWords, floatToInt,
 };
