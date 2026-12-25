@@ -179,3 +179,4 @@ Results of a full-repo review (2026-11-22), prioritized by impact.
 - [x] **F5** Kernel trampolines didn't reset `r62`; a user program that changed it crashed the kernel on its next syscall.
 - [x] **F6** Generic struct members typed by a bare type parameter (`struct { value: T; }`) crashed the compiler.
 - [x] **F7** Browser bundle omitted `bare/wait.qll` and mapped output at the wrong address for `bare/console.qll`.
+- [ ] **F8** Known issue: a hand-written `halt` in a user program stops the whole machine, because the VM has no user/supervisor mode bit to make it privileged. Failed runtime checks in user programs are not affected; they compile to an interrupt (`0x81`) rather than `halt`. Adding the mode bit is deferred for now.

@@ -430,6 +430,21 @@ function bad(x: byte): byte[] {
 Returning a non-constant literal (such as `[x, 2, 3]`), a local array, or part of one (such as
 `a[:]`) as a slice is a compile error, since the slice would point into the returning function's stack frame.
 
+## Runtime Checks
+
+A failed runtime check puts an error code in `r0` and ends the program:
+
+| Code | Name | Meaning |
+|------|------|---------|
+| `0xe0000000` | `NULL_ERROR` | A null pointer was dereferenced |
+| `0xe0000001` | `BOUNDS_ERROR` | An index, slice bound or initializer length was out of bounds |
+| `0xe0000002` | `CAPACITY_ERROR` | A slice's length was set past its capacity |
+
+How the program ends depends on the target. By default it executes `halt`. With `--target user`
+it triggers interrupt `0x81` instead, so that a failing program doesn't stop the machine; the
+operating system must handle that interrupt and must not return from it. Where this document says
+that a program halts with one of these errors, a user program triggers the interrupt.
+
 ## Compiler Limits
 
 - Each declaration must be unique: declaring the same function, global, or local twice in

@@ -108,6 +108,20 @@ type Parameter = {
   size: number;
 }
 
+type CompilerOptions = {
+  /**
+   * The interrupt that a failed runtime check triggers, with the error code in
+   * `r0`; its handler must not return. When omitted, a failed check halts.
+   */
+  abortInterrupt?: number;
+}
+
+/**
+ * The abort interrupt for user programs, which run under an operating system
+ * and so shouldn't halt the machine.
+ */
+const USER_ABORT_INTERRUPT = 0x81;
+
 class Compiler {
   public static readonly NULL_ERROR = 0xe0000000;
   public static readonly BOUNDS_ERROR = 0xe0000001;
@@ -161,6 +175,8 @@ class Compiler {
    */
   private readonly deallocator: string;
 
+  private readonly options: CompilerOptions;
+
   /**
    * For label generation.
    */
@@ -189,11 +205,13 @@ class Compiler {
 
   /**
    * @param prefix the name of the context being compiled -- e.g. a function's name.
+   * @param options options that apply to the whole program.
    * @param allocator the custom allocator to use.
    * @param deallocator the custom deallocator to use.
    */
-  public constructor(prefix: string, allocator: string = Compiler.DefaultAllocator, deallocator: string = Compiler.DefaultDeallocator) {
+  public constructor(prefix: string, options: CompilerOptions = {}, allocator: string = Compiler.DefaultAllocator, deallocator: string = Compiler.DefaultDeallocator) {
     this.prefix = prefix;
+    this.options = options;
     this.allocator = allocator;
     this.deallocator = deallocator;
   }
@@ -824,6 +842,28 @@ class Compiler {
     this.emit(this.increment(r, n, comment));
   }
 
+  /**
+   * Returns directives that end the program because a runtime check failed.
+   *
+   * @param r a scratch register.
+   * @param code the error code to report in `r0`.
+   */
+  private abort(r: Register, code: number, comment: string): Directive[] {
+    const directives: Directive[] = [
+      new ConstantDirective(Compiler.RET, new ImmediateConstant(code)).comment(comment),
+    ];
+    if (this.options.abortInterrupt === undefined) {
+      directives.push(new InstructionDirective(Instruction.createOperation(Operation.HALT)));
+    }
+    else {
+      directives.push(
+        new ConstantDirective(r, new ImmediateConstant(this.options.abortInterrupt)),
+        new InstructionDirective(Instruction.createOperation(Operation.INT, undefined, r)).comment('abort'),
+      );
+    }
+    return directives;
+  }
+
   public emitNullCheck(r: Register): void {
     const er = this.allocateRegister();
     const endRef = this.generateReference('null_check_end');
@@ -831,8 +871,7 @@ class Compiler {
     this.emit([
       new ConstantDirective(er, new ReferenceConstant(endRef)),
       new InstructionDirective(Instruction.createOperation(Operation.JNZ, undefined, r, er)),
-      new ConstantDirective(Compiler.RET, new ImmediateConstant(Compiler.NULL_ERROR)).comment('null error'),
-      new InstructionDirective(Instruction.createOperation(Operation.HALT)),
+      ...this.abort(er, Compiler.NULL_ERROR, 'null error'),
       new LabelDirective(endRef),
     ]);
 
@@ -861,8 +900,7 @@ class Compiler {
       new InstructionDirective(Instruction.createOperation(Operation.LT, sr, ir, sr)),
       new ConstantDirective(er, new ReferenceConstant(endRef)),
       new InstructionDirective(Instruction.createOperation(Operation.JNZ, undefined, sr, er)),
-      new ConstantDirective(Compiler.RET, new ImmediateConstant(Compiler.BOUNDS_ERROR)).comment('bounds error'),
-      new InstructionDirective(Instruction.createOperation(Operation.HALT)),
+      ...this.abort(er, Compiler.BOUNDS_ERROR, 'bounds error'),
       new LabelDirective(endRef),
     ]);
 
@@ -889,8 +927,7 @@ class Compiler {
       new InstructionDirective(Instruction.createOperation(Operation.LT, sr, ir, sr)),
       new ConstantDirective(er, new ReferenceConstant(endRef)),
       new InstructionDirective(Instruction.createOperation(Operation.JNZ, undefined, sr, er)),
-      new ConstantDirective(Compiler.RET, new ImmediateConstant(Compiler.BOUNDS_ERROR)).comment('bounds error'),
-      new InstructionDirective(Instruction.createOperation(Operation.HALT)),
+      ...this.abort(er, Compiler.BOUNDS_ERROR, 'bounds error'),
       new LabelDirective(endRef),
     ]);
 
@@ -989,8 +1026,7 @@ class Compiler {
       new InstructionDirective(Instruction.createOperation(Operation.GT, tr, lr, hr)).comment(comment),
       new ConstantDirective(er, new ReferenceConstant(endRef)),
       new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, tr, er)),
-      new ConstantDirective(Compiler.RET, new ImmediateConstant(Compiler.BOUNDS_ERROR)).comment('bounds error'),
-      new InstructionDirective(Instruction.createOperation(Operation.HALT)),
+      ...this.abort(er, Compiler.BOUNDS_ERROR, 'bounds error'),
       new LabelDirective(endRef),
     ]);
 
@@ -1016,8 +1052,7 @@ class Compiler {
       new InstructionDirective(Instruction.createOperation(Operation.GT, cr, lr, cr)).comment('compare new len with capacity'),
       new ConstantDirective(er, new ReferenceConstant(endRef)),
       new InstructionDirective(Instruction.createOperation(Operation.JZ, undefined, cr, er)).comment('skip error if new_len <= capacity'),
-      new ConstantDirective(Compiler.RET, new ImmediateConstant(Compiler.CAPACITY_ERROR)).comment('capacity error'),
-      new InstructionDirective(Instruction.createOperation(Operation.HALT)),
+      ...this.abort(er, Compiler.CAPACITY_ERROR, 'capacity error'),
       new LabelDirective(endRef),
     ]);
 
@@ -1141,8 +1176,8 @@ class GlobalCompiler extends StorageCompiler {
   private temporaries: { [identifier: string]: number } = {};
   private temporaryReference: Reference;
 
-  public constructor(identifier: string) {
-    super(identifier);
+  public constructor(identifier: string, options: CompilerOptions = {}) {
+    super(identifier, options);
 
     this.temporaryReference = this.generateReference('temporary');
   }
@@ -1207,8 +1242,8 @@ class FunctionCompiler extends StorageCompiler {
   private readonly parameterStorage: number = 0;
   private parameters: { [identifier: string]: number } = {};
 
-  public constructor(identifier: string, parameters: Parameter[]) {
-    super(identifier);
+  public constructor(identifier: string, parameters: Parameter[], options: CompilerOptions = {}) {
+    super(identifier, options);
 
     // Find location of parameters.
     //
@@ -1471,5 +1506,7 @@ class InterruptCompiler extends FunctionCompiler {
 }
 
 export {
+  USER_ABORT_INTERRUPT,
   Compiler, StorageCompiler, InterruptCompiler, FunctionCompiler, GlobalCompiler, RegisterAllocator, RegisterExhaustionError,
 }
+export type { CompilerOptions };

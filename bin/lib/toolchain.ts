@@ -4,6 +4,7 @@
 import { AssemblyProgram } from "@/assembly/assembly";
 import { Memory } from "@/lib/types";
 import { Messages } from "@/lib/util";
+import { USER_ABORT_INTERRUPT } from "@/lowlevel/compiler";
 import { LowLevelProgram } from "@/lowlevel/lowlevel";
 import { Program } from "@/vm/instructions";
 import { getTargetIncludes, Target } from "@server/cli";
@@ -44,7 +45,8 @@ async function compileQLLFiles(
   if (messages.errors.length) {
     return { messages };
   }
-  return { messages, assembly: program.compile(module) };
+  const options = target === "user" ? { abortInterrupt: USER_ABORT_INTERRUPT } : {};
+  return { messages, assembly: program.compile(module, options) };
 }
 
 /**
